@@ -1,4 +1,4 @@
-# Farland Tactics Remake
+# Farland Saga Engine
 
 파랜드 택틱스 1의 전투 규칙을 분석하며 만드는 Godot 기반 macOS 리메이크 엔진입니다. 원작 규칙을 유지하면서 마우스·키보드 조작과 화면 구성을 개선하는 것이 목표입니다.
 
