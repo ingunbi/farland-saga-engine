@@ -1,6 +1,8 @@
 config_version=5
 [application]
-config/name="파랜드 택틱스 · Mac 0.12"
+config/name="파랜드 택틱스"
+config/version="0.13.0"
+config/icon="res://icon.png"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/custom_user_dir_name="FarlandTacticsRemake"
@@ -13,7 +15,15 @@ window/size/window_height_override=900
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/size/resizable=true
+window/handheld/orientation=4
+window/ios/hide_home_indicator=true
+window/ios/suppress_ui_gesture=true
+window/energy_saving/keep_screen_on=true
 [rendering]
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/default_filters/use_nearest_mipmap_filter=false
+textures/vram_compression/import_etc2_astc=true
+[input_devices]
+pointing/emulate_mouse_from_touch=true
+pointing/emulate_touch_from_mouse=false

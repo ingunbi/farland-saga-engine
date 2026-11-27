@@ -11,7 +11,10 @@ var trace_rng:=false
 const EffectRules=preload("res://effects.gd")
 var effect_rules=EffectRules.new()
 const MagicRules=preload("res://original_magic.gd")
+const CampaignAdditions=preload("res://campaign_additions.gd")
 var magic_rules=MagicRules.new(self)
+var campaign_additions=CampaignAdditions.new()
+var authored_triggers: Array[Dictionary] = []
 var last_magic:Dictionary={}
 var magic:Array=JSON.parse_string(FileAccess.get_file_as_string("res://magic.json"))
 var combat_stats:Dictionary=JSON.parse_string(FileAccess.get_file_as_string("res://combat-stats.json"))
@@ -33,9 +36,29 @@ func _init():
 	data = JSON.parse_string(FileAccess.get_file_as_string("res://data.json"))
 	for c in data.map.cells: cells[Vector2i(c.x,c.y)] = c
 	fresh()
-func use_stage(number:int,carried:Array=[]):
+static func read_stage_file(number: int) -> Dictionary:
+	if number < 1:
+		return {}
+	var path := "res://stages/stage%02d.json" % number
+	if not FileAccess.file_exists(path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not parsed is Dictionary or not parsed.get("map") is Dictionary:
+		return {}
+	var map: Dictionary = parsed.map
+	if not map.get("cells") is Array or map.cells.is_empty():
+		return {}
+	return parsed
+
+static func is_battle_data(stage: Dictionary) -> bool:
+	return stage.get("units") is Array and not stage.units.is_empty()
+
+func use_stage(number:int,carried:Array=[]) -> bool:
+	var loaded := read_stage_file(number)
+	if not is_battle_data(loaded):
+		return false
 	stage_no=number
-	data=JSON.parse_string(FileAccess.get_file_as_string("res://stages/stage%02d.json"%number))
+	data=loaded
 	cells.clear()
 	for c in data.map.cells:cells[Vector2i(c.x,c.y)]=c
 	fresh()
@@ -45,15 +68,25 @@ func use_stage(number:int,carried:Array=[]):
 				for key in ["level","exp","max","atk","defense","agility","baseStats","equipment"]:
 					if previous.has(key):u[key]=previous[key].duplicate(true) if previous[key] is Array else previous[key]
 				u.hp=u.max;hydrate_magic(u,true)
+	return true
 func fresh():
+	clear_action_state()
 	units = data.units.duplicate(true)
 	for u in units:
 		u.x=int(u.x);u.y=int(u.y);u.id=int(u.id);u.direction=int(u.direction)
 		u.moved=false;u.acted=false;u.waited=false;u.exp=maxi(0,(int(u.level)-1)*100)
 	event_flags.clear()
+	authored_triggers = campaign_additions.triggers(stage_no)
 	for u in units:hydrate_magic(u,true)
 	round_no=1;phase="blue";result="";history=[];log_lines=[];rng_state=1729
-	note("첫 전투 시작 · 적을 모두 쓰러뜨리세요.")
+	note("전투 시작")
+
+func clear_action_state() -> void:
+	pending_experience.clear()
+	last_projectile.clear()
+	projectile_heights.clear()
+	last_magic.clear()
+
 func pos(u:Dictionary) -> Vector2i: return Vector2i(u.x,u.y)
 func living(team:String="") -> Array:
 	return units.filter(func(u): return u.hp>0 and (team=="" or u.team==team))
@@ -106,6 +139,27 @@ func can_attack(a:Dictionary,b:Dictionary,from:Vector2i=Vector2i(-99,-99)) -> bo
 	if dist<1 or dist>a.reach:return false
 	if a.reach>1 and from.x!=b.x and from.y!=b.y:return false
 	return abs(cells[from].height-cells[pos(b)].height)<=4
+# Display-only forecast: where unit e could strike next turn (move cells x geometric reach).
+# Mirrors paths()/can_attack() geometry and height limits; it does not consume RNG or decide AI.
+func unit_threat(e:Dictionary) -> Dictionary:
+	var moves:Dictionary=paths(e).costs
+	var attack:={}
+	if int(e.get("state",0)) in [3,4,5,8] or e.hp<=0:return {"moves":moves,"attack":attack}
+	var reach=int(e.reach)
+	for from in moves:
+		for dx in range(-reach,reach+1):
+			for dy in range(-reach,reach+1):
+				var d=absi(dx)+absi(dy)
+				if d<1 or d>reach or (reach>1 and dx!=0 and dy!=0):continue
+				var c:Vector2i=from+Vector2i(dx,dy)
+				if not cells.has(c) or absi(int(cells[from].height)-int(cells[c].height))>4:continue
+				attack[c]=true
+	return {"moves":moves,"attack":attack}
+func threat_cells(team:String="red") -> Dictionary:
+	var result:={}
+	for e in living(team):
+		for c in unit_threat(e).attack:result[c]=int(result.get(c,0))+1
+	return result
 func damage(a:Dictionary,b:Dictionary,from:Vector2i=Vector2i(-99,-99),critical:bool=false) -> int:
 	if from.x==-99:from=pos(a)
 	var direction=face(from,pos(b))
@@ -113,13 +167,15 @@ func damage(a:Dictionary,b:Dictionary,from:Vector2i=Vector2i(-99,-99),critical:b
 	var rate=100+bonus+2*int(cells[from].height-cells[pos(b)].height)+(80 if critical else 0)
 	return maxi(1,int(maxi(1,int(magic_rules.stat(a,"atk")-magic_rules.stat(b,"defense")))*rate/100.0))
 func move(u:Dictionary,destination:Vector2i) -> Array:
-	if u.hp<=0 or u.moved or u.waited or not paths(u).costs.has(destination) or destination==pos(u):return []
+	var origin=pos(u)
+	if u.hp<=0 or u.moved or u.waited or destination==origin:return []
+	var previous:Dictionary=paths(u).previous
+	if not previous.has(destination):return []
 	var path=[]
-	var previous=paths(u).previous
 	var p=destination
-	while p!=pos(u):path.push_front(p);p=previous[p]
+	while p!=origin:path.push_front(p);p=previous[p]
 	checkpoint()
-	u.direction=face(path[-2] if path.size()>1 else pos(u),destination)
+	u.direction=face(path[-2] if path.size()>1 else origin,destination)
 	u.x=destination.x;u.y=destination.y;u.moved=true
 	note("%s 이동"%u.name)
 	return path
@@ -160,7 +216,7 @@ func attack(a:Dictionary,b:Dictionary) -> bool:
 	if a.team=="blue":gain_experience(a,b,actual) if not missed else add_experience(a,7)
 	note("%s → %s  %d 피해%s"%[a.name,b.name,n," · 격파" if b.hp==0 else (" · 빗나감" if missed else (" · 치명타" if critical else ""))])
 	# Normal physical damage mutates only the defender. No invented auto-counter.
-	check_result()
+	postcombat_targets([b]);check_result()
 	return true
 func roll_probability(a:Dictionary,b:Dictionary) -> bool:
 	var rate=3
@@ -187,13 +243,80 @@ func add_experience(a:Dictionary,value:int):
 			if probe<=999:a.baseStats[i]=int(a.baseStats[i])+int(a.growth[i])+original_random(3)-1
 			else:a.baseStats[i]=999
 		a.max=int(a.baseStats[0]);a.atk+=int(a.baseStats[2])-int(previous[2]);a.defense+=int(a.baseStats[3])-int(previous[3]);a.agility+=int(a.baseStats[6])-int(previous[6])
-		hydrate_magic(a);a.hp=a.max;a.mp=a.max_mp
+		hydrate_magic(a)
+		# Award growth without undoing a spell's self-sacrifice.
+		if a.hp>0:
+			a.hp=a.max
+			a.mp=a.max_mp
 		note("%s 레벨 %d!"%[a.name,a.level])
 func wait_unit(u:Dictionary):
 	if u.hp<=0:return
 	checkpoint();u.waited=true;u.moved=true;u.acted=true
 	note("%s 대기"%u.name)
+func postcombat_targets(targets:Array):
+	if stage_no!=7 or event_flags.get("retreat14",false):return
+	for target in targets:
+		if int(target.characterId)==14 and target.team!="blue" and (target.hp<=0 or int(event_flags.get("battle14",0))>=5):
+			event_flags.pending_after14=true;return
+func retreat_generic_enemies():
+	for enemy in living("red"):
+		if int(enemy.characterId)==10 or int(enemy.characterId)>30:enemy.hp=0
+func pending_boss_event() -> Dictionary:
+	var authored := pending_authored_defeat()
+	if not authored.is_empty():
+		return authored
+	if stage_no==8 and event_flags.get("pending_beat09",false):return {"chapter":8,"section":"beat09","actor":9}
+	if stage_no==7 and event_flags.get("pending_after14",false):return {"chapter":7,"section":"after14a","actor":14,"scene":true}
+	if stage_no==6 and event_flags.get("pending_beat09",false):return {"chapter":6,"section":"beat99","actor":99,"cause":"beat09"}
+	if stage_no in [3,4,6] and event_flags.get("pending_beat99",false):return {"chapter":stage_no,"section":"beat99","actor":99}
+	return {}
+func prepare_boss_event():
+	if not pending_authored_defeat().is_empty():
+		return
+	if stage_no==6 and event_flags.get("pending_beat09",false):
+		for actor in units:
+			if int(actor.characterId)==99:actor.hp=0;actor.hidden=true
+func finish_boss_event():
+	var pending := pending_boss_event()
+	if pending.is_empty():return
+	if pending.has("key"):
+		event_flags[pending.key] = true
+		check_result()
+		return
+	if stage_no==8:
+		event_flags.erase("pending_beat09");event_flags.beat09=true
+		retreat_generic_enemies();note("T.T. 격파 · 남은 일반 적 퇴장");check_result();return
+	if stage_no==7:
+		event_flags.erase("pending_after14");event_flags.retreat14=true
+		for actor in units:
+			if int(actor.characterId)==14:actor.hp=0;actor.hidden=true
+		note("발가 퇴장 · 숲의 전투 종료");check_result();return
+	event_flags.erase("pending_beat99");event_flags.beat99=true
+	if stage_no==6:
+		event_flags.erase("pending_beat09");event_flags.beat09=true
+		for actor in units:
+			if int(actor.characterId)==9:actor.hp=0;actor.state=1
+	for enemy in living("red"):
+		if int(enemy.characterId)==10 or int(enemy.characterId)>30:enemy.hp=0
+	note("보스 격파 이벤트 · 남은 일반 적 퇴장")
+	check_result()
 func check_result():
+	if not pending_authored_defeat().is_empty():
+		return
+	if stage_no==8 and not event_flags.get("beat09",false):
+		for actor in units:
+			if int(actor.characterId)==9 and actor.hp<=0:event_flags.pending_beat09=true;return
+	if stage_no==7 and not event_flags.get("retreat14",false):
+		for actor in units:
+			if int(actor.characterId)==14 and actor.hp<=0:event_flags.pending_after14=true
+		if event_flags.get("pending_after14",false):return
+	if stage_no==6 and not event_flags.get("beat99",false):
+		for actor in units:
+			if int(actor.characterId)==9 and actor.hp<=0:event_flags.pending_beat09=true;return
+	if stage_no in [3,4,6] and not event_flags.get("beat99",false):
+		for actor in units:
+			if int(actor.characterId)==99 and actor.hp<=0:
+				event_flags.pending_beat99=true;return
 	if stage_no==2:
 		for u in units:
 			if int(u.characterId)==9 and u.hp<=0 and not event_flags.get("beat09",false):
@@ -259,6 +382,7 @@ func snapshot() -> Dictionary:
 func checkpoint():
 	if phase=="blue":history.append(snapshot())
 func restore(s:Dictionary):
+	clear_action_state()
 	event_flags=s.get("events",{}).duplicate(true)
 	rng_state=int(s.get("rng",1729))
 	rng_words=s.get("rng_words",[167,19960,5150]).map(func(v):return int(v))
@@ -273,12 +397,17 @@ func save_game() -> bool:
 	if phase!="blue":return false
 	var f=FileAccess.open(save_path,FileAccess.WRITE)
 	if f==null:return false
-	f.store_string(JSON.stringify(snapshot()));note("저장했습니다.");return true
+	var data=snapshot();data.saved_at=int(Time.get_unix_time_from_system())
+	f.store_string(JSON.stringify(data));note("저장했습니다.");return true
 func load_game() -> bool:
 	if not FileAccess.file_exists(save_path):return false
 	var s=JSON.parse_string(FileAccess.get_file_as_string(save_path))
 	if not s is Dictionary or int(s.get("version",0)) not in [5,6,7,8,9,10] or s.get("phase")!="blue":return false
-	use_stage(int(s.get("stage",1)));restore(s);history.clear();note("저장한 전투를 불러왔습니다.");return true
+	if not s.get("units") is Array or not s.get("log") is Array or not s.has("round") or not s.has("result"):
+		return false
+	if not use_stage(int(s.get("stage",1))):
+		return false
+	restore(s);history.clear();note("저장한 전투를 불러왔습니다.");return true
 
 # MAGIC.DAT is 54 bytes; 0x42bce5 checks character bit, then required level.
 func hydrate_magic(u:Dictionary,reset:bool=false):
@@ -295,15 +424,43 @@ func hydrate_magic(u:Dictionary,reset:bool=false):
 
 func learned_magic(u:Dictionary) -> Array:
 	var found:Array=[]
+	var assigned: Variant = assigned_magic(u)
+	if assigned != null:
+		if u.team != "blue":
+			return assigned
+		return assigned.filter(func(spell): return int(spell.level) <= int(u.level))
 	if u.team!="blue":
 		var slots:Array=combat_stats.get(str(int(u.classId)),{}).get("enemyMagic",[])
 		for index in range(slots.size()):
 			if int(slots[index])>0:
 				var spell:Dictionary=magic[int(slots[index])].duplicate();spell.ai_slot=index;found.append(spell)
 		return found
+	return player_magic_options(u).filter(func(spell): return int(spell.level) <= int(u.level))
+
+func player_magic_options(u: Dictionary) -> Array:
+	var assigned: Variant = assigned_magic(u)
+	if assigned != null:
+		return assigned
+	var options: Array = []
 	for spell in magic:
-		if int(spell.level)>0 and int(spell.level)<=int(u.level) and (int(spell.mask)&(1<<posmod(int(u.characterId)-1,32)))!=0:found.append(spell)
-	return found
+		if int(spell.level)>0 and (int(spell.mask)&(1<<posmod(int(u.characterId)-1,32)))!=0:
+			options.append(spell)
+	return options
+
+func assigned_magic(u: Dictionary) -> Variant:
+	var ids: Variant = campaign_additions.spell_ids(stage_no, int(u.id))
+	if ids == null:
+		return null
+	var options: Array = []
+	for id in ids:
+		if id >= magic.size() or not magic[id] is Dictionary:
+			continue
+		var spell: Dictionary = magic[id].duplicate()
+		if int(spell.get("id", 0)) != id or not supported_magic(spell):
+			continue
+		spell.ai_slot = options.size()
+		options.append(spell)
+	return options if ids.is_empty() or not options.is_empty() else null
 func supported_magic(spell:Dictionary) -> bool:return magic_rules.available(spell)
 func can_cast(a:Dictionary,b:Dictionary,spell:Dictionary,from:Vector2i=Vector2i(-99,-99)) -> bool:
 	return magic_rules.can_cast(a,b,spell,pos(a) if from.x==-99 else from)
@@ -328,9 +485,59 @@ func original_random(modulus:int=100) -> int:
 	return total%modulus if modulus>0 else total
 func random_percent() -> int:return original_random(100)
 
+func authored_engagements(actor: Dictionary, targets: Array) -> Array[Dictionary]:
+	var events: Array[Dictionary] = []
+	for rule in authored_triggers:
+		if rule.when != "engagement" or event_flags.has(rule.key):
+			continue
+		for target in targets:
+			if target.hp <= 0 or actor.hp <= 0 or magic_rules.same(actor, target):
+				continue
+			var enemy: Dictionary = target if actor.team == "blue" and target.team == "red" else {}
+			if actor.team == "red" and target.team == "blue":
+				enemy = actor
+			if not enemy.is_empty() and int(enemy.id) == rule.actor:
+				event_flags[rule.key] = true
+				events.append(rule)
+				break
+	return events
+
+func pending_authored_defeat() -> Dictionary:
+	for rule in authored_triggers:
+		if rule.when != "defeat" or event_flags.has(rule.key):
+			continue
+		var target := by_id(rule.actor)
+		if not target.is_empty() and target.team == "red" and target.hp <= 0:
+			return rule
+	return {}
+
+func precombat_event(a:Dictionary,targets:Array) -> Dictionary:
+	if stage_no in [2,8]:
+		return {"chapter":stage_no,"section":"battle09a","actor":9} if tt_encounter_for_targets(a,targets) else {}
+	if stage_no==7 and not event_flags.get("retreat14",false):
+		for target in targets:
+			if target.team=="npc" or a.team=="npc" or magic_rules.same(a,target):continue
+			var speaker=a if target.team=="blue" else target
+			if int(speaker.characterId)==14:
+				var count=int(event_flags.get("battle14",0))+1;event_flags.battle14=count
+				return {"chapter":7,"section":"battle14a","actor":14} if count==1 else {}
+		return {}
+	if stage_no not in [3,4,6] or int(event_flags.get("battle99",0))>=1:return {}
+	for target in targets:
+		if target.team=="npc" or a.team=="npc" or magic_rules.same(a,target):continue
+		var speaker=a if target.team=="blue" else target
+		if int(speaker.characterId)==99:
+			event_flags.battle99=1
+			return {"chapter":stage_no,"section":"battle99a","actor":99}
+	return {}
+func tt_pair(a:Dictionary,b:Dictionary) -> bool:
+	return stage_no in [2,8] and not magic_rules.same(a,b) and ((int(a.characterId)==9 and b.team=="blue" and int(b.characterId)!=10) or (int(b.characterId)==9 and a.team=="blue" and int(a.characterId)!=10))
+func tt_encounter_for_targets(a:Dictionary,targets:Array) -> bool:
+	for target in targets:
+		if tt_pair(a,target):return tt_encounter(a,target)
+	return false
 func tt_encounter(a:Dictionary,b:Dictionary) -> bool:
-	if magic_rules.same(a,b):return false
-	if stage_no!=2 or not ((int(a.characterId)==9 and int(b.characterId)!=10) or (int(b.characterId)==9 and int(a.characterId)!=10)):return false
+	if not tt_pair(a,b):return false
 	var count=int(event_flags.get("battle09",0))+1;event_flags.battle09=count
 	return count==1
 func ai_magic(u:Dictionary) -> Dictionary:
@@ -392,3 +599,18 @@ func better_ai_plan(candidate:Dictionary,current:Dictionary,origin:Vector2i) -> 
 func choose_ai_plan(u:Dictionary) -> Dictionary:
 	var physical=ai_plan(u);var magical=ai_magic(u)
 	return magical if better_ai_plan(magical,physical,pos(u)) else physical
+# Save slots. Slot 1 keeps the legacy file (save_path) so existing saves stay loadable.
+const SAVE_SLOTS:=5
+func slot_path(slot:int,base:String="") -> String:
+	if base.is_empty():base=save_path
+	return base if slot<=1 else base.get_basename()+"-slot%d.json"%slot
+func slot_summary(path:String) -> Dictionary:
+	if not FileAccess.file_exists(path):return {}
+	var parser=JSON.new()
+	if parser.parse(FileAccess.get_file_as_string(path))!=OK:return {"broken":true}
+	var s=parser.data
+	if not s is Dictionary or int(s.get("version",0)) not in [5,6,7,8,9,10] or s.get("phase")!="blue":return {"broken":true}
+	var party:=[]
+	for u in s.get("units",[]):
+		if str(u.get("team",""))=="blue" and float(u.get("hp",0))>0:party.append(str(u.get("name","")))
+	return {"stage":int(s.get("stage",1)),"round":int(s.get("round",1)),"saved_at":int(s.get("saved_at",0)),"party":party}

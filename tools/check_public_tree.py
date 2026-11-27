@@ -10,7 +10,7 @@ def allowed(path:str) -> bool:
  if p.is_absolute() or '..' in p.parts:return False
  if len(p.parts)==1:return path in ROOT_FILES or p.suffix in SOURCE_SUFFIXES
  if p.parts[0] not in SUBDIRS:return False
- return p.suffix in {'.py','.md','.yml','.yaml'} or path=='.githooks/pre-commit'
+ return p.suffix in {'.py','.md','.yml','.yaml'} or path in {'.githooks/pre-commit','tools/render_midi.swift'}
 def audit(entries):
  errors=[]
  for path,mode,data in entries:

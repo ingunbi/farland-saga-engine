@@ -2,6 +2,7 @@
 from pathlib import Path
 import json,os,struct,subprocess,sys
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
 source=Path(os.environ.get('FARLAND_ASSET_SOURCE',str(ROOT/'local_private/work/extracted/Farland Saga'))).expanduser()
 for name in ['FS.exe','Data','MAP','Sprite','WAVE']:
  if not (source/name).exists():raise SystemExit(f'Missing original input: {source/name}. See ASSETS.md.')

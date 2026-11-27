@@ -1,10 +1,11 @@
 """Shared harness for isolated original routines. Requires privately supplied assets."""
 from pathlib import Path
-import struct,json
+import struct,json,sys
 from capstone import Cs,CS_ARCH_X86,CS_MODE_32
 from unicorn import Uc,UC_ARCH_X86,UC_MODE_32
 from unicorn.x86_const import *
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
 source=ROOT/'decode_campaign.py'
 ns={'__file__':str(source)}
 exec(compile(source.read_text().split('# Preserve')[0],str(source),'exec'),ns)

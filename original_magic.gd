@@ -46,18 +46,24 @@ func affected_cells(a:Dictionary,center:Vector2i,spell:Dictionary,from:Vector2i)
 	return battle.cells.keys().filter(func(p):return in_shape(a,center,p,spell,from))
 func targets(a:Dictionary,b:Dictionary,spell:Dictionary,from:Vector2i) -> Array:
 	return battle.units.filter(func(u):return permitted(a,u,spell) and (int(spell.id)!=35 or int(u.costs[0])==99) and in_shape(a,battle.pos(b),battle.pos(u),spell,from))
+func aim_cell_allowed(from: Vector2i, center: Vector2i, spell: Dictionary) -> bool:
+	if not battle.cells.has(center):
+		return false
+	var shape := int(spell.shape)
+	if shape in [3, 4, 5]:
+		return shape != 5 or from != center
+	if (int(battle.cells[center].flags) & 255) != 0:
+		return false
+	var distance: int = battle.distance(from, center)
+	if distance < int(spell.minimum) or distance > int(spell.reach):
+		return false
+	return shape != 2 or from.x == center.x or from.y == center.y
+
 func can_cast(a:Dictionary,b:Dictionary,spell:Dictionary,from:Vector2i) -> bool:
 	if a.is_empty() or b.is_empty() or a.hp<=0 or a.acted or a.waited or not available(spell):return false
 	if int(a.get("state",0)) in [1,3,4,5,8] or (int(a.get("state",0))==6 and int(spell.cost)>0):return false
 	if int(a.mp)<cost(spell) or not battle.learned_magic(a).any(func(s):return int(s.id)==int(spell.id)):return false
-	var d=battle.distance(from,battle.pos(b))
-	if not battle.cells.has(battle.pos(b)) or (int(spell.shape) not in [3,4,5] and (int(battle.cells[battle.pos(b)].flags)&255)!=0):return false
-	if int(spell.shape) in [3,4,5]:
-		if int(spell.shape)==5 and from==battle.pos(b):return false
-	else:
-		if d<int(spell.minimum) or d>int(spell.reach):return false
-	if int(spell.shape)==2 and from.x!=b.x and from.y!=b.y:return false
-	return not targets(a,b,spell,from).is_empty()
+	return aim_cell_allowed(from, battle.pos(b), spell) and not targets(a,b,spell,from).is_empty()
 func affinity(u:Dictionary,channel:int) -> int:
 	var record:Dictionary=battle.combat_stats.get(str(int(u.classId)),{})
 	var value=int(record.get("elements",[0,0,0])[channel])
@@ -113,10 +119,15 @@ func cast(a:Dictionary,b:Dictionary,spell:Dictionary) -> bool:
 		if CURES.has(id):
 			if int(target.state)==int(CURES[id]):clear_state(target);text="상태 회복"
 			else:text="효과 없음"
-		elif id in [13,45]:clear_state(target);text="상태 회복"
+		elif id in [13,45]:
+			var previous_state=state_name(target);var had_state=int(target.state)!=0
+			clear_state(target);text="%s 해제"%previous_state if had_state else "해제할 상태 이상 없음"
 		elif BUFFS.has(id):
 			var key:String=BUFFS[id];var base=int(target[key])
-			target.buffs[key]=mini(int(base/2.0),int(target.buffs.get(key,0))+int(base/10.0)+1);text="능력치 상승"
+			var previous=int(target.buffs.get(key,0))
+			target.buffs[key]=mini(int(base/2.0),previous+int(base/10.0)+1)
+			var label={"atk":"공격","agility":"민첩","defense":"방어","magic_defense":"마법 방어"}.get(key,"능력치")
+			text="%s +%d"%[label,int(target.buffs[key])-previous]
 		elif id==25:target.moved=false;target.acted=false;target.waited=false;text="다시 행동"
 		elif id==63:target.charge=true;text="힘 모으기"
 		elif id in [22,32,40,41,47,64]:
@@ -142,7 +153,7 @@ func cast(a:Dictionary,b:Dictionary,spell:Dictionary) -> bool:
 	if id==64:a.hp=0;a.state=1
 	if a.team=="blue" and int(spell.target)==1:battle.add_experience(a,1)
 	battle.last_magic={"id":id,"targets":records,"center":[b.x,b.y],"fx_init":battle.effect_rules.initialize(battle,id,records.size(),original_targets.map(func(u):return battle.pos(a)))}
-	battle.check_result();return true
+	battle.postcombat_targets(original_targets);battle.check_result();return true
 func state_name(u:Dictionary) -> String:
 	return {0:"정상",1:"전투 불능",2:"독",3:"수면",4:"석화",5:"동결",6:"침묵",7:"매혹",8:"마비"}.get(int(u.get("state",0)),"정상")
 func begin_phase(team:String):

@@ -1,52 +1,28 @@
-"""Port APD P/S/N/M groups from FS.exe 0x43332a, 0x4339f0, 0x4342c7.
-N is the group frame count, not a 16ms wait. Short P sequences repeat to N.
-M finalizes the group; repeated P lines belong to that group.
-"""
+"""Build playback timelines from the shared APD group representation."""
 from pathlib import Path
-import json,re
+import json
+from apd_script import compile_script, collect_annotations, resolve_sound_annotation
 p=Path(__file__).parent/'animations/animations.json'
 def compile_sequence(seq):
- speed=.2;cursor=0;pending=[];groups=[];requested=0
- def finish(delta):
-  nonlocal pending,requested
-  if pending:
-   count=requested or len(pending)
-   groups.append(([pending[i%len(pending)] for i in range(count)],delta))
-  pending=[];requested=0
- for line in re.split(r'(?=[PSNM][0-9,(ABCD-])',seq['script']):
-  line=line.strip()
-  if line.startswith('M,'):line='M'+line[2:]
-  if re.fullmatch(r'S\d+',line):speed=int(line[1:])/1000
-  elif line.startswith('P'):
-   expr=line[1:];numbers=[];last=None;range_pending=False;event=0
-   for token in re.findall(r'\([^)]*\)|[ABCD]|-?\d+|[-,]',expr):
-    if token.startswith('('):continue
-    if token in 'ABCD':event=ord(token)-ord('A')+1;continue
-    if token=='-':range_pending=True;continue
-    if token==',':range_pending=False;continue
-    if token.startswith('-'):
-     range_pending=True;token=token[1:]
-    if not token.isdecimal():continue
-    value=int(token)
-    if range_pending and last is not None:
-     step=1 if value>=last else -1
-     expanded=list(range(last+step,value+step,step))
-    else:expanded=[value]
-    for index,pattern in enumerate(expanded):numbers.append((pattern,event if index==len(expanded)-1 else 0))
-    last=value;range_pending=False;event=0
-   for pattern,event in numbers:
-    if cursor<len(seq['frames']):pending.append((cursor,speed,event))
-    cursor+=1
-  elif re.fullmatch(r'N\d+',line):requested=int(line[1:])
-  elif re.fullmatch(r'M-?\d+,-?\d+',line):finish(list(map(int,line[1:].split(','))))
- finish([0,0]);t=0;offset=[0,0];timeline=[]
- for frames,delta in groups:
-  duration=sum(speed for _,speed,_ in frames)
+ groups=seq.get('groups')
+ if groups is None:groups=compile_script(seq['script'])
+ timeline=[];t=0;offset=[0,0];cursor=0
+ for group in groups:
+  frames=group['frames'];delta=group['delta'];duration=sum(frame['ms'] for frame in frames)/1000
   local=0
-  for step,(index,speed,event) in enumerate(frames):
-   timeline.append(dict(time=t+local,frame=index,event=event,offset=[offset[j]+delta[j]*step/len(frames) for j in range(2)]));local+=speed
+  for frame in frames:
+   if cursor>=len(seq['frames']):raise ValueError('APD extraction/timeline frame mismatch; regenerate assets')
+   fraction=local/duration if duration else 0
+   timeline.append(dict(time=t+local,frame=cursor,event=frame['event'],annotation=frame['annotation'],annotationKind=frame['annotation_kind'],offset=[offset[j]+delta[j]*fraction for j in range(2)]))
+   cursor+=1;local+=frame['ms']/1000
   t+=duration;offset=[offset[j]+delta[j] for j in range(2)]
+ if cursor!=len(seq['frames']):raise ValueError('Unconsumed APD extracted frames; regenerate assets')
  seq['events']=[dict(time=f['time'],code=f['event']) for f in timeline if f['event']]
+ # Decoded cues only. Playback must account for the battle sequence's mutable
+ # sound map and scheduler; adding this metadata does not start audio playback.
+ seq['soundCues']=[dict(cue,time=timeline[cue['frame']]['time'],
+                        **resolve_sound_annotation(cue['annotation'],cue['annotationKind']))
+                   for cue in collect_annotations(groups)]
  seq['timeline']=timeline;seq['duration']=max(t,.001);seq['motionEnd']=offset
  return seq
 if __name__=='__main__':

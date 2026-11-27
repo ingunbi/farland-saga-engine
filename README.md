@@ -2,7 +2,7 @@
 
 파랜드 택틱스 1의 전투 규칙을 분석하며 만드는 Godot 기반 macOS 리메이크 엔진입니다. 원작 규칙을 유지하면서 마우스·키보드 조작과 화면 구성을 개선하는 것이 목표입니다.
 
-현재 개발 버전은 **0.12.0**입니다. 첫 번째·두 번째 전투, 대사·이벤트 처리, 원본 형식 데이터 해독, 이동·공격·마법·AI와 효과 렌더러가 구현되어 있습니다. 원작 전체 캠페인이나 완전한 재현이 완성된 상태는 아닙니다. [검증 범위와 남은 작업](docs/STATUS.md)을 확인해 주세요.
+현재 개발 버전은 **0.13.0**입니다. 로컬 데이터로 전투 1~30장을 잇는 경로와 장 시작 자동 기록을 지원합니다. Mac에서는 전장의 픽셀 정렬, 체력 표시, 마법 대상 표시를 개선했습니다. 전체 캠페인의 플레이 검증과 후반 일부 연출·음원은 남아 있습니다. [검증 범위와 남은 작업](docs/STATUS.md)을 확인해 주세요.
 
 ## 코드와 게임 자료
 
@@ -14,7 +14,7 @@
 
 - Godot 4.7 계열, GL Compatibility 렌더러
 - Python 3.10 이상
-- macOS 앱 빌드에는 설치된 Godot 실행 파일과 `codesign` 필요
+- macOS 앱 빌드에는 설치된 Godot 실행 파일과 `codesign` 필요. 기본 빌드에서 로컬 배경음을 준비할 때는 `swiftc`와 `ffmpeg`도 필요
 
 ```sh
 python3 -m venv local_private/venv
@@ -25,7 +25,7 @@ python3 tools/prepare_assets.py
 python3 build_native.py
 ```
 
-`GODOT_BIN`으로 Godot 실행 파일을 지정할 수 있습니다. 기본값은 `/Applications/Godot.app/Contents/MacOS/Godot`입니다. 앱은 `builds/FarlandTacticsRemake.app`에 만들어집니다. 빌드 스크립트는 앱을 실행하지 않습니다.
+`GODOT_BIN`으로 Godot 실행 파일을 지정할 수 있습니다. 기본값은 `/Applications/Godot.app/Contents/MacOS/Godot`입니다. 앱은 `builds/FarlandTacticsRemake.app`에 만들어집니다. 이미 준비한 리소스로 다시 빌드하려면 `python3 build_native.py --reuse-prepared-assets`를 사용하세요. 빌드 스크립트는 앱을 실행하지 않습니다.
 
 ## 검사
 
