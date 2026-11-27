@@ -44,6 +44,7 @@ var effect_cloud:Dictionary={}
 var projectile:Dictionary={}
 var unit_tag_style: StyleBoxFlat
 var selected_tag_style: StyleBoxFlat
+var hud_scale := 1.0
 var quake_restore:ColorRect
 var quake_view:TextureRect
 var quake_palette:ImageTexture
@@ -108,6 +109,9 @@ var zoom:=1.45
 var offset:=Vector2.ZERO
 var raster_scale := Vector2.ZERO
 var raster_origin := Vector2.ZERO
+var pixel_zoom_overview := false
+var pixel_zoom_gesture := 0.0
+var pixel_zoom_gesture_at := -1
 var grid:=false
 var hover:=Vector2i(-99,-99)
 var font:Font
@@ -218,7 +222,7 @@ func button(text:String,action:Callable,parent:Node,accent:bool=false) -> Button
 	b.add_theme_stylebox_override("hover",style("33768a","b9e8ed",10));b.add_theme_stylebox_override("pressed",style("478a9a","f5d88a",10));b.add_theme_stylebox_override("disabled",style("1a2b32","33464e",10))
 	b.add_theme_color_override("font_color",Color("f4f4e6"));b.add_theme_color_override("font_disabled_color",Color("74898c"));b.pressed.connect(action);parent.add_child(b);return b
 func build_ui():
-	ui_root=Control.new();ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT);ui_root.mouse_filter=Control.MOUSE_FILTER_IGNORE;add_child(ui_root)
+	ui_root=Control.new();ui_root.mouse_filter=Control.MOUSE_FILTER_IGNORE;add_child(ui_root)
 	top=panel();var row=HBoxContainer.new();row.add_theme_constant_override("separation",10);top.add_child(row)
 	var titles=VBoxContainer.new();titles.size_flags_horizontal=Control.SIZE_EXPAND_FILL;row.add_child(titles)
 	header_title=label_for("FARLAND / 첫 전투",14);titles.add_child(header_title);status=label_for("",22);titles.add_child(status)
@@ -297,9 +301,13 @@ func safe_canvas_rect() -> Rect2:
 func layout_ui():
 	if not screen_ready:return
 	get_window().content_scale_size=profile.design_size()
-	update_raster_transform()
-	var w=size.x;var h=size.y
-	var l:Dictionary=profile.layout(w,h,safe_canvas_rect())
+	hud_scale = float(settings.hud_size) / 100.0 if profile.os_name == "macOS" and not profile.is_mobile() else 1.0
+	ui_root.scale = Vector2.ONE * hud_scale
+	ui_root.size = size / hud_scale
+	var safe := hud_safe_rect()
+	var w := ui_root.size.x
+	var h := ui_root.size.y
+	var l: Dictionary = profile.layout(w, h, safe)
 	top.position=l.top[0];top.size=l.top[1]
 	objective.visible=not profile.is_phone() or w>=1040
 	# Panels grow to their content; keep the roster below the real top-bar height.
@@ -308,7 +316,7 @@ func layout_ui():
 	# Text may grow beyond the requested card height (notably on a phone).
 	var card_height=maxf(l.hero_card[1].y,hero_card.get_combined_minimum_size().y)
 	hero_card.size.y=card_height
-	hero_card.position.y=minf(hero_card.position.y,safe_canvas_rect().end.y-card_height-6)
+	hero_card.position.y=minf(hero_card.position.y,safe.end.y-card_height-6)
 	action_bar.position=l.action_bar[0]
 	if profile.is_phone():action_bar.add_theme_constant_override("separation",6)
 	for b in action_bar.get_children():b.custom_minimum_size=l.action_button
@@ -330,17 +338,24 @@ func layout_ui():
 	story_caption.position=l.story_caption[0];story_caption.size=l.story_caption[1]
 	story_skip.size=story_skip.get_combined_minimum_size();story_skip.position=Vector2(l.story_caption[0].x+l.story_caption[1].x-story_skip.size.x,l.story_caption[0].y)
 	story_portrait.custom_minimum_size=l.story_portrait
+	magic_menu.add_theme_font_size_override("font_size", roundi(16.0 * hud_scale))
 	place_title_buttons()
+	update_raster_transform()
 	clamp_camera();queue_redraw()
+
+func hud_safe_rect() -> Rect2:
+	var safe := safe_canvas_rect()
+	return Rect2(safe.position / hud_scale, safe.size / hud_scale)
 
 func field_center() -> Vector2:return play_rect().get_center()
 func play_rect() -> Rect2:
 	if not screen_ready:return Rect2(0,145,size.x,size.y-280)
 	if story.active:
 		# Story view: frame the scene between the caption and the dialogue panel.
-		var top_edge=story_caption.position.y+story_caption.size.y+8
-		return Rect2(0,top_edge,size.x,maxf(120,story_panel.position.y-top_edge))
-	return profile.layout(size.x,size.y,safe_canvas_rect()).play
+		var top_edge := (story_caption.position.y + story_caption.size.y + 8.0) * hud_scale
+		return Rect2(0, top_edge, size.x, maxf(120.0, story_panel.position.y * hud_scale - top_edge))
+	var field: Rect2 = profile.layout(size.x / hud_scale, size.y / hud_scale, hud_safe_rect()).play
+	return Rect2(field.position * hud_scale, field.size * hud_scale)
 func clamp_camera():
 	# Story scenes frame speakers above the dialogue panel but never expose space past the map edge.
 	var bounds=Rect2(Vector2.ZERO,size) if story.active and screen_ready else play_rect();var map_size=map_texture.get_size()*zoom
@@ -459,8 +474,8 @@ func refresh():
 			elif following > 0:
 				var caption := chapter_title(following) + " 시작" if next_ready else "다음 장 데이터 확인"
 				button(caption, continue_story, v, true)
-			elif final_victory:
-				button("타이틀 화면", show_title, v, true)
+			if final_victory:
+				button("타이틀 화면", show_title, v, not has_outro)
 		button("현재 전투 다시",restart,v)
 		if battle.result=="defeat":button("저장 슬롯에서 불러오기",open_slots,v);button("타이틀 화면",show_title,v)
 		button("전장 보기",func():result_panel.hide();gameover_rect.hide(),v);result_panel.show()
@@ -485,9 +500,38 @@ func update_raster_transform() -> void:
 	if next_scale.x <= 0.0 or next_scale.y <= 0.0:
 		return
 	if raster_scale != next_scale or raster_origin != transform.origin:
+		var previous_scale := raster_scale
 		raster_scale = next_scale
 		raster_origin = transform.origin
+		if pixel_zoom_active() and map_texture != null and previous_scale != next_scale:
+			if pixel_zoom_overview:
+				fit_map()
+			else:
+				var previous_integer_scale := previous_scale.x if previous_scale.x > 0.0 and is_equal_approx(previous_scale.x, previous_scale.y) else next_scale.x
+				var step := roundi(zoom * previous_integer_scale)
+				change_zoom(pixel_zoom_value(step), field_center(), snap_to_raster(offset))
 		queue_redraw()
+
+func pixel_zoom_active() -> bool:
+	# Integer scaling needs the same backing-pixel conversion on both axes.
+	return profile.os_name == "macOS" and settings.pixel_zoom and raster_scale.x > 0.0 and is_equal_approx(raster_scale.x, raster_scale.y)
+
+func pixel_zoom_value(step: int) -> float:
+	var largest_step := maxi(1, floori(2.4 * raster_scale.x))
+	return float(clampi(step, 1, largest_step)) / raster_scale.x
+
+func set_default_zoom(value: float) -> void:
+	pixel_zoom_overview = false
+	pixel_zoom_gesture = 0.0
+	pixel_zoom_gesture_at = -1
+	zoom = pixel_zoom_value(roundi(value * raster_scale.x)) if pixel_zoom_active() else value
+
+func apply_pixel_zoom_setting() -> void:
+	pixel_zoom_overview = false
+	pixel_zoom_gesture = 0.0
+	pixel_zoom_gesture_at = -1
+	if pixel_zoom_active() and map_texture != null:
+		change_zoom(pixel_zoom_value(roundi(zoom * raster_scale.x)), field_center(), snap_to_raster(offset))
 
 func snap_to_raster(pos: Vector2) -> Vector2:
 	if raster_scale == Vector2.ZERO:
@@ -582,6 +626,8 @@ func _draw():
 	if mode!="magic" and battle.cells.has(pending):diamond(pending,Color("ffe4a0"),true)
 	collecting_overlays=false
 	var ordered=scene_units if story.active else battle.units.filter(func(u):return u.hp>0 or animation_states.has(u.id) or display_hp.get(u.id,0)>0);ordered.sort_custom(func(a,b):return a.x+a.y<b.x+b.y)
+	var flight_index := projectile_sample_index()
+	var flight_entry := {}
 	if terrain_entries.is_empty():
 		for command in collected_overlays:diamond(command.cell,command.color,command.outline)
 		for v in ordered:draw_actor(v)
@@ -592,10 +638,14 @@ func _draw():
 			var depth=float(animation_depths.get(v.id,v.x+v.y))
 			if story.active and v.has("screen_position"):depth=100000
 			transient.append({"depth":depth,"x":float(v.x),"phase":1,"actor":v,"draw_order":transient.size()})
+		flight_entry = projectile_render_order(flight_index)
+		if not flight_entry.is_empty():
+			transient.append(flight_entry)
 		transient.sort_custom(RenderOrder.less)
 		for entry in RenderOrder.merge_sorted(visible_terrain(),transient):
 			if entry.has("actor"):draw_actor(entry.actor)
 			elif entry.has("overlay"):diamond(entry.overlay.cell,entry.overlay.color,entry.overlay.outline)
+			elif entry.has("flight_index"):draw_projectile(entry.flight_index)
 			else:draw_texture_rect_region(entry.texture,entry.screen_rect,entry.source)
 	if not story.active and battle.result=="" and not u.is_empty():
 		var selection := actor_screen_position(u)
@@ -609,7 +659,9 @@ func _draw():
 				draw_arc(mark,24*zoom,0,TAU,32,Color("ff8a68"),3,true)
 				text_center("공격 가능",mark+Vector2(0,35*zoom),14,Color("ffd2b5"))
 	draw_magic_feedback()
-	draw_particle_cloud();draw_projectile()
+	draw_particle_cloud()
+	if flight_entry.is_empty():
+		draw_projectile(flight_index)
 
 	if not story.active and not busy and mode in ["select","move"] and not u.is_empty():
 		var destination=pending if movement_cache.costs.has(pending) else hover
@@ -683,9 +735,42 @@ func hit(mouse:Vector2) -> Vector2i:
 
 	return ground
 
-func zoom_at(factor:float,p:Vector2):
-	if camera_tween and camera_tween.is_valid():camera_tween.kill()
-	var old=zoom;zoom=clampf(zoom*factor,0.45,2.4);offset=p-(p-offset)*zoom/old;clamp_camera();queue_redraw()
+func change_zoom(value: float, anchor: Vector2, previous_offset: Vector2) -> void:
+	if camera_tween and camera_tween.is_valid():
+		camera_tween.kill()
+	var anchored_world_point := (anchor - previous_offset) / zoom
+	zoom = value
+	offset = anchor - anchored_world_point * zoom
+	if map_texture != null:
+		clamp_camera()
+	queue_redraw()
+
+func zoom_at(factor: float, anchor: Vector2, from_gesture: bool = false) -> void:
+	if not pixel_zoom_active():
+		change_zoom(clampf(zoom * factor, 0.45, 2.4), anchor, offset)
+		return
+	if factor <= 0.0 or is_equal_approx(factor, 1.0):
+		return
+	var steps := 1 if factor > 1.0 else -1
+	if from_gesture:
+		const GESTURE_STEP := 0.14
+		var now := Time.get_ticks_msec()
+		if now - pixel_zoom_gesture_at > 250:
+			pixel_zoom_gesture = 0.0
+		pixel_zoom_gesture_at = now
+		pixel_zoom_gesture += log(factor)
+		steps = int(pixel_zoom_gesture / GESTURE_STEP)
+		if steps == 0:
+			return
+		pixel_zoom_gesture -= float(steps) * GESTURE_STEP
+	else:
+		pixel_zoom_gesture = 0.0
+		pixel_zoom_gesture_at = -1
+	if pixel_zoom_overview and steps < 0:
+		return
+	var step := 0 if pixel_zoom_overview else roundi(zoom * raster_scale.x)
+	pixel_zoom_overview = false
+	change_zoom(pixel_zoom_value(step + steps), anchor, snap_to_raster(offset))
 
 func _input(event):
 	# Release outside the board must also end a drag or a pinch.
@@ -776,7 +861,7 @@ func _unhandled_input(event):
 		else:hover=hit(event.position);update_hint();queue_redraw()
 	elif event is InputEventPanGesture:
 		offset-=event.delta*24;clamp_camera();queue_redraw()
-	elif event is InputEventMagnifyGesture:zoom_at(event.factor,event.position)
+	elif event is InputEventMagnifyGesture:zoom_at(event.factor,event.position,true)
 	elif event is InputEventKey and event.pressed:
 		var command=event.meta_pressed or event.ctrl_pressed
 		if command:
@@ -813,8 +898,24 @@ func _unhandled_input(event):
 			KEY_ENTER,KEY_KP_ENTER:confirm_pending()
 
 func fit_map():
-	if camera_tween and camera_tween.is_valid():camera_tween.kill()
-	zoom=minf(size.x/map_texture.get_width(),play_rect().size.y/map_texture.get_height());offset=play_rect().get_center()-map_texture.get_size()*zoom/2;queue_redraw()
+	if map_texture == null:
+		return
+	if camera_tween and camera_tween.is_valid():
+		camera_tween.kill()
+	var field := play_rect()
+	var map_size := map_texture.get_size()
+	zoom = minf(field.size.x / map_size.x, field.size.y / map_size.y)
+	pixel_zoom_overview = false
+	pixel_zoom_gesture = 0.0
+	pixel_zoom_gesture_at = -1
+	if pixel_zoom_active():
+		var step := floori(zoom * raster_scale.x)
+		# The complete map should still fit when the 1-pixel step is too large.
+		pixel_zoom_overview = step < 1
+		if not pixel_zoom_overview:
+			zoom = pixel_zoom_value(step)
+	offset = field.get_center() - map_size * zoom / 2.0
+	queue_redraw()
 
 func focus_party():
 	var party=battle.living("blue");var sum=Vector2.ZERO
@@ -937,7 +1038,7 @@ func animate_attack(target:Dictionary,attacker:Dictionary={}):
 	var amount=before-int(target.hp);var damage_label=label_for("빗나감" if amount==0 else "−%d"%amount,28)
 	damage_label.add_theme_color_override("font_color",Color("ffd980") if target.team=="red" else Color("ff9b83"));damage_label.add_theme_constant_override("outline_size",5);damage_label.add_theme_color_override("font_outline_color",Color("132630"))
 	damage_label.add_to_group("farland_battle_floating")
-	damage_label.position=screen_point(battle.pos(target))-Vector2(24,88*zoom);damage_label.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui_root.add_child(damage_label);ui_root.move_child(damage_label,0)
+	damage_label.position=(screen_point(battle.pos(target))-Vector2(24,88*zoom)) / hud_scale;damage_label.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui_root.add_child(damage_label);ui_root.move_child(damage_label,0)
 	var effect=create_tween();effect.set_parallel(true);effect.tween_property(damage_label,"position:y",damage_label.position.y-36,0.8);effect.tween_property(damage_label,"modulate:a",0.0,0.8);effect.chain().tween_callback(damage_label.queue_free)
 	# The original marker collector schedules each reaction; multi-hit APDs keep later hits.
 	var last_impact=impact;var marker_index=1
@@ -983,7 +1084,7 @@ func restart():
 	if not map_available(battle_map(battle.stage_no)) or not battle.use_stage(battle.stage_no, carried_party if battle.stage_no > 1 else []):
 		notice("현재 전투의 데이터를 열 수 없습니다.")
 		return
-	set_scene_map(battle_map(battle.stage_no));selected=1;pending=Vector2i(-99,-99);mode="select";zoom=1.45;result_panel.hide();menu_panel.hide();journal_panel.hide();focus_party();refresh()
+	set_scene_map(battle_map(battle.stage_no));selected=1;pending=Vector2i(-99,-99);mode="select";set_default_zoom(1.45);result_panel.hide();menu_panel.hide();journal_panel.hide();focus_party();refresh()
 func verify_play():
 	verifying=true;battle.save_path="user://mac-play-verification.json"
 	var directory=proof_directory()
@@ -1070,7 +1171,7 @@ func update_hint():
 	if first_battle_banner:
 		first_battle_banner.visible=not profile.touch and not story.active and not busy and not enemy_turn_active and battle.stage_no==1 and battle.round_no==1 and battle.result=="" and not (title_panel and title_panel.visible)
 		first_battle_banner.text=opening_battle_guidance(battle.by_id(selected))
-		first_battle_banner.position=Vector2(24,play_rect().position.y+8)
+		first_battle_banner.position=Vector2(24, play_rect().position.y / hud_scale + 8)
 		first_battle_banner.size=Vector2(maxf(200,size.x-48),58)
 	hint_label.text=text
 func notice(text:String):notice_text=text;notice_until=Time.get_ticks_msec()+3000;update_hint()
@@ -1252,8 +1353,8 @@ func build_title():
 func place_title_buttons():
 	if title_buttons==null:return
 	title_buttons.size=title_buttons.get_combined_minimum_size()
-	var safe=safe_canvas_rect()
-	title_buttons.position=Vector2((size.x-title_buttons.size.x)/2,safe.end.y-title_buttons.size.y-(24 if profile.is_phone() else 48))
+	var safe := hud_safe_rect()
+	title_buttons.position=Vector2((ui_root.size.x-title_buttons.size.x)/2,safe.end.y-title_buttons.size.y-(24 if profile.is_phone() else 48))
 func latest_slot() -> int:
 	var best=-1;var newest=-1
 	for slot in range(1,battle.SAVE_SLOTS+1):
@@ -1333,6 +1434,33 @@ func build_settings_panel():
 	for factor in settings.SPEEDS:speeds.add_item("×%d"%int(factor))
 	speeds.item_selected.connect(func(index):play_speed=float(settings.SPEEDS[index]);remember();refresh())
 	speed_row.add_child(speeds);settings_widgets.speed=speeds
+	if profile.os_name == "macOS" and not profile.is_mobile():
+		var pixel := CheckButton.new()
+		pixel.text = "전장 정수 배율"
+		pixel.tooltip_text = "확대할 때 지도와 캐릭터의 픽셀을 화면 픽셀의 정수 배율에 맞춥니다."
+		pixel.focus_mode = Control.FOCUS_NONE
+		pixel.add_theme_font_size_override("font_size", 17)
+		pixel.toggled.connect(func(enabled: bool):
+			settings.pixel_zoom = enabled
+			apply_pixel_zoom_setting()
+			remember())
+		v.add_child(pixel)
+		settings_widgets.pixel_zoom = pixel
+
+		var hud_row := HBoxContainer.new()
+		hud_row.add_theme_constant_override("separation", 12)
+		v.add_child(hud_row)
+		var hud_label := label_for("게임 UI 크기", 17)
+		hud_label.custom_minimum_size.x = 130
+		hud_row.add_child(hud_label)
+		var hud_sizes := OptionButton.new()
+		hud_sizes.focus_mode = Control.FOCUS_NONE
+		hud_sizes.custom_minimum_size = Vector2(120, 40)
+		for percent: int in Settings.HUD_SIZES:
+			hud_sizes.add_item("%d%%" % percent, percent)
+		hud_sizes.item_selected.connect(func(index: int): set_hud_size(hud_sizes.get_item_id(index)))
+		hud_row.add_child(hud_sizes)
+		settings_widgets.hud_size = hud_sizes
 	for entry in [["grid","격자 표시 · G"],["threat","적 위협 범위 · D"]]:
 		var check=CheckButton.new();check.text=entry[1] if not profile.touch else entry[1].get_slice(" · ",0);check.focus_mode=Control.FOCUS_NONE;check.add_theme_font_size_override("font_size",17);v.add_child(check)
 		var key=entry[0]
@@ -1350,6 +1478,22 @@ func sync_settings_widgets():
 	settings_widgets.music.set_value_no_signal(roundf(settings.music_volume*100));settings_widgets.music_label.text="%d%%"%int(roundf(settings.music_volume*100))
 	settings_widgets.speed.select(maxi(0,settings.SPEEDS.find(play_speed)))
 	settings_widgets.grid.set_pressed_no_signal(grid);settings_widgets.threat.set_pressed_no_signal(threat_view)
+	if settings_widgets.has("pixel_zoom"):
+		settings_widgets.pixel_zoom.set_pressed_no_signal(settings.pixel_zoom)
+		settings_widgets.hud_size.select(Settings.HUD_SIZES.find(settings.hud_size))
+
+func set_hud_size(percent: int) -> void:
+	if percent not in Settings.HUD_SIZES:
+		return
+	var center := (field_center() - offset) / zoom
+	settings.hud_size = percent
+	layout_ui()
+	if pixel_zoom_overview:
+		fit_map()
+	else:
+		camera_to(center, false)
+	remember()
+
 func open_settings():
 	menu_panel.hide();slots_panel.hide();help_panel.hide();sync_settings_widgets();settings_panel.show();settings_panel.move_to_front()
 func close_overlay_panels() -> bool:
@@ -1686,7 +1830,7 @@ func process_story_nodes():
 		var node=story.next()
 		match node.type:
 			"map":
-				scene_generation+=1;scene_walks.clear();animation_positions.clear();animation_depths.clear();scene_camera.active=false;set_scene_map(int(node.value));scene_units=[];animation_states.clear();zoom=1.15
+				scene_generation+=1;scene_walks.clear();animation_positions.clear();animation_depths.clear();scene_camera.active=false;set_scene_map(int(node.value));scene_units=[];animation_states.clear();set_default_zoom(1.15)
 			"placement":
 				scene_generation+=1;scene_walks.clear();animation_positions.clear();animation_depths.clear();scene_camera.active=false
 				if placements.has(str(int(node.value))):scene_units=placements[str(int(node.value))].duplicate(true);animation_states.clear();focus_scene()
@@ -1912,7 +2056,7 @@ func finish_story_battle():
 		return
 	set_scene_map(battle_map(chapter))
 	reset_battle_selection(1)
-	zoom = 1.45 if chapter == 1 else 1.35
+	set_default_zoom(1.45 if chapter == 1 else 1.35)
 	if not verifying and not is_verify_run():
 		if not campaign_checkpoint.store(battle.snapshot()):
 			push_warning("장 시작 지점을 저장할 수 없습니다.")
@@ -2368,7 +2512,7 @@ func animate_magic(a:Dictionary,b:Dictionary,spell:Dictionary):
 			battle.units.append(effect);effects.append(effect)
 			animation_states[ident]={"action":effect_action,"time":Time.get_ticks_msec()/1000.0,"direction":0,"speed":effect_rate}
 		animation_states[target.id]={"action":"dead" if target.hp<=0 else ("hurt" if int(r.after)<int(r.before) else "idle"),"time":Time.get_ticks_msec()/1000.0,"direction":target.direction,"speed":effect_rate}
-		var floating=label_for(str(r.text),22);floating.add_to_group("farland_battle_floating");floating.position=screen_point(battle.pos(target))-Vector2(35,90*zoom);floating.mouse_filter=Control.MOUSE_FILTER_IGNORE;floating.add_theme_constant_override("outline_size",5);floating.add_theme_color_override("font_outline_color",Color("132630"));ui_root.add_child(floating)
+		var floating=label_for(str(r.text),22);floating.add_to_group("farland_battle_floating");floating.position=(screen_point(battle.pos(target))-Vector2(35,90*zoom)) / hud_scale;floating.mouse_filter=Control.MOUSE_FILTER_IGNORE;floating.add_theme_constant_override("outline_size",5);floating.add_theme_color_override("font_outline_color",Color("132630"));ui_root.add_child(floating)
 		var fade=create_tween();fade.tween_property(floating,"position:y",floating.position.y-30,0.65/maxf(1.0,play_speed));fade.tween_callback(floating.queue_free)
 	var effect_duration: float = maxf(maxf(0.2, duration), release_duration) / effect_rate
 	magic_feedback = {
@@ -2408,7 +2552,7 @@ func resume_battle_bgm(chapter: int) -> void:
 	if chapter == 1:
 		play_bgm(2)
 		return
-	var track := -1
+	var candidates: Array[int] = []
 	var faded_out := false
 	for node in story.phase_nodes(chapter, "begin"):
 		if not node is Dictionary:
@@ -2416,32 +2560,49 @@ func resume_battle_bgm(chapter: int) -> void:
 		match node.get("type", ""):
 			"music":
 				var requested := int(node.get("track", -1))
-				if requested < 0 or ResourceLoader.exists("res://audio/bgm%02d.ogg" % requested, "AudioStream"):
-					track = requested
+				if requested < 0:
+					candidates.clear()
+					faded_out = false
+				elif ResourceLoader.exists("res://audio/bgm%02d.ogg" % requested, "AudioStream") or FileAccess.file_exists(local_bgm_path(requested)):
+					if faded_out:
+						candidates.clear()
+					candidates.erase(requested)
+					candidates.append(requested)
 					faded_out = false
 			"music_fade":
 				faded_out = int(node.get("direction", 0)) == 0
 			"music_wait":
 				if faded_out:
-					track = -1
+					candidates.clear()
 			"battle", "end":
 				break
-	if track >= 0 and not faded_out:
-		play_bgm(track)
-
-func play_bgm(track: int) -> void:
-	if not bgm_player:
+	if faded_out:
 		return
+	# Decode only the last viable request. If its file is unreadable, try an older
+	# request from the same uninterrupted stretch of music.
+	for index in range(candidates.size() - 1, -1, -1):
+		if play_bgm(candidates[index]):
+			return
+
+func local_bgm_path(track: int) -> String:
+	return "user://campaign-audio/bgm%02d.ogg" % track
+
+func play_bgm(track: int) -> bool:
+	if not bgm_player:
+		return false
 	var stream: AudioStream
 	if track >= 0:
 		var path := "res://audio/bgm%02d.ogg" % track
 		if ResourceLoader.exists(path, "AudioStream"):
 			stream = ResourceLoader.load(path, "AudioStream") as AudioStream
+		var local_path := local_bgm_path(track)
+		if stream == null and FileAccess.file_exists(local_path):
+			stream = AudioStreamOggVorbis.load_from_file(local_path)
 		if stream == null:
 			if not unavailable_bgm_tracks.has(track):
 				unavailable_bgm_tracks[track] = true
-				push_warning("배경음 파일을 열 수 없습니다: " + path)
-			return
+				push_warning("배경음 파일을 열 수 없습니다: %s 또는 %s" % [path, local_path])
+			return false
 		stream = stream.duplicate() as AudioStream
 		if stream is AudioStreamOggVorbis:
 			stream.loop = true
@@ -2455,6 +2616,7 @@ func play_bgm(track: int) -> void:
 	bgm_player.stream = stream
 	if stream != null:
 		bgm_player.play()
+	return true
 func update_story_av():
 	story_av.update(Time.get_ticks_msec())
 	if story_fade:
@@ -2555,9 +2717,9 @@ func draw_unit_readout(actor: Dictionary, hp: int, screen: Rect2, detailed: bool
 		band = Color("#e8ce83")
 	if remaining <= 0.25:
 		band = Color("#ffcc66")
-	var bar_width := 50.0 if detailed else 32.0
+	var bar_width := (50.0 if detailed else 32.0) * hud_scale
 	var x := clampf(anchor.x - bar_width / 2.0, screen.position.x, screen.end.x - bar_width)
-	var bar := Rect2(Vector2(x, minf(anchor.y + 10.0, screen.end.y - 7.0)).round(), Vector2(bar_width, 5))
+	var bar := Rect2(Vector2(x, minf(anchor.y + 10.0 * hud_scale, screen.end.y - 7.0 * hud_scale)).round(), Vector2(bar_width, 5.0 * hud_scale))
 	draw_rect(bar.grow(2.0), Color("#14242af5"))
 	draw_rect(bar, Color("#34474c"))
 	var fill := Rect2(bar.position, Vector2(bar.size.x * remaining, bar.size.y))
@@ -2568,12 +2730,12 @@ func draw_unit_readout(actor: Dictionary, hp: int, screen: Rect2, detailed: bool
 	var line := "%s  %d/%d" % [actor.name, hp, maximum]
 	var frame := visual_frame(actor)
 	var top := float(frame.get("offset", Vector2(0, -28)).y) * zoom + anchor.y
-	var font_size := 14
-	var width := ceilf(font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x) + 20.0
+	var font_size := roundi(14.0 * hud_scale)
+	var width := ceilf(font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x) + 20.0 * hud_scale
 	var left := clampf(anchor.x - width / 2.0, screen.position.x, screen.end.x - width)
-	var tag := Rect2(Vector2(left, maxf(screen.position.y, top - 28.0)).round(), Vector2(width, 24))
+	var tag := Rect2(Vector2(left, maxf(screen.position.y, top - 28.0 * hud_scale)).round(), Vector2(width, 24.0 * hud_scale))
 	draw_style_box(selected_tag_style if emphasized else unit_tag_style, tag)
-	text_center(line, Vector2(tag.get_center().x, tag.position.y + 17.0), font_size, Color("#ffe4a0") if emphasized else Color("#f5f4df"))
+	text_center(line, Vector2(tag.get_center().x, tag.position.y + 17.0 * hud_scale), font_size, Color("#ffe4a0") if emphasized else Color("#f5f4df"))
 
 func draw_particle_cloud():
 	if effect_cloud.is_empty():return
@@ -2619,22 +2781,44 @@ func fly_projectile(a:Dictionary,b:Dictionary):
 	indices.append(indices[-1])
 	var duration=maxf(interval,samples.size()*interval)
 	var flight_rate=maxf(1.0,presentation_speed())*maxf(1.0,duration/0.45)
-	projectile={"origin":origin,"samples":samples,"time":Time.get_ticks_msec()/1000.0,"duration":duration,"interval":interval,"direction":a.direction,"action":action,"indices":indices,"speed":flight_rate}
+	projectile={"origin":origin,"samples":samples,"path":trajectory.get("path",[]),"time":Time.get_ticks_msec()/1000.0,"duration":duration,"interval":interval,"direction":a.direction,"action":action,"indices":indices,"speed":flight_rate}
 	await get_tree().create_timer(duration/flight_rate).timeout;projectile.clear()
-func draw_projectile():
-	if projectile.is_empty():return
-	var elapsed=(Time.get_ticks_msec()/1000.0-float(projectile.time))*float(projectile.speed)
-	var samples:Array=projectile.samples
-	var sample:Vector3i=samples[mini(samples.size()-1,int(elapsed/float(projectile.interval)))]
-	var p:Vector2=projectile.origin+Vector2(sample.x,sample.y+sample.z)
-	var cl=int(prop_classes.get("missile",-5001))
-	var action=str(projectile.action)
-	var sample_index=mini(samples.size()-1,int(elapsed/float(projectile.interval)))
-	var seq=animation_library.sequence(cl,action,0)
-	var frame=animation_library.sample(cl,action,0,float(seq.timeline[int(projectile.indices[sample_index])].time))
-	if frame.is_empty():return
-	var horizontal=-1 if int(projectile.direction) in [1,3] else 1
-	draw_set_transform(p*zoom+render_offset(),0,Vector2(zoom*horizontal,zoom));draw_texture(frame.texture,frame.offset);draw_set_transform(Vector2.ZERO)
+
+func projectile_sample_index() -> int:
+	if projectile.is_empty():
+		return -1
+	var elapsed := (Time.get_ticks_msec() / 1000.0 - float(projectile.time)) * float(projectile.speed)
+	return mini(projectile.samples.size() - 1, int(elapsed / float(projectile.interval)))
+
+func projectile_render_order(sample_index: int) -> Dictionary:
+	if sample_index < 0:
+		return {}
+	var path: Array = projectile.get("path", [])
+	if sample_index >= path.size():
+		return {}
+	# Collision samples have the same grid positions as the visual flight samples.
+	var cell: Vector2i = path[sample_index]
+	if not world_cells.has(cell):
+		return {}
+	return {"depth": float(cell.x + cell.y), "x": float(cell.x), "phase": 1.5, "flight_index": sample_index}
+
+func draw_projectile(sample_index: int) -> void:
+	if sample_index < 0:
+		return
+	var sample: Vector3i = projectile.samples[sample_index]
+	var world_position: Vector2 = projectile.origin + Vector2(sample.x, sample.y + sample.z)
+	var class_id := int(prop_classes.get("missile", -5001))
+	var action := str(projectile.action)
+	var sequence: Dictionary = animation_library.sequence(class_id, action, 0)
+	var frame: Dictionary = animation_library.sample(class_id, action, 0, float(sequence.timeline[int(projectile.indices[sample_index])].time))
+	if frame.is_empty():
+		return
+	var scale := Vector2(-zoom if int(projectile.direction) in [1, 3] else zoom, zoom)
+	var artwork_offset: Vector2 = frame.offset
+	var screen := snap_to_raster(world_position * zoom + render_offset() + artwork_offset * scale)
+	draw_set_transform(screen, 0.0, scale)
+	draw_texture(frame.texture, Vector2.ZERO)
+	draw_set_transform(Vector2.ZERO)
 
 func update_quake_view():
 	if quake_view==null:

@@ -27,6 +27,8 @@ python3 build_native.py
 
 `GODOT_BIN`으로 Godot 실행 파일을 지정할 수 있습니다. 기본값은 `/Applications/Godot.app/Contents/MacOS/Godot`입니다. 앱은 `builds/FarlandTacticsRemake.app`에 만들어집니다. 이미 준비한 리소스로 다시 빌드하려면 `python3 build_native.py --reuse-prepared-assets`를 사용하세요. 빌드 스크립트는 앱을 실행하지 않습니다.
 
+Mac판 설정에서 전장 정수 배율과 게임 UI 크기(85%, 100%, 115%)를 따로 지정할 수 있습니다. 전체 지도(`M`)는 화면에 한꺼번에 표시하기 위해 필요할 때 소수 배율로 축소합니다.
+
 ## 검사
 
 리소스 없이 가능한 검사는 다음과 같습니다.

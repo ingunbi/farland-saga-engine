@@ -30,6 +30,16 @@
 
 이 자료들은 원본을 확보했거나 직접 추출했다고 해서 오픈소스 라이선스로 공개할 수 있는 것으로 취급하지 않습니다. CI나 GitHub Releases에도 첨부하지 않습니다.
 
+## 로컬 배경음과 사용자 작성 대사
+
+앱에 없는 배경음은 직접 만든 음원이나 사용할 권한이 있는 Ogg Vorbis 파일로 채울 수 있습니다. macOS에서는 `~/Library/Application Support/FarlandTacticsRemake/campaign-audio/`에 번호가 맞는 파일(예: `bgm15.ogg`)을 넣으세요. 앱에 같은 번호의 음원이 있으면 앱의 음원을 먼저 사용합니다. 이 폴더의 음원은 빌드나 Git에 포함되지 않습니다.
+
+같은 사용자 데이터 폴더의 `campaign-additions.json`에 직접 작성한 도입·승리 대사를 넣을 수 있습니다. 다음 예시는 30장 승리 후 표시할 대사를 추가합니다.
+
+```json
+{"chapters":{"30":{"outro":[{"name":"작전 기록","text":"모든 전투를 마쳤습니다."}]}}}
+```
+
 ## 보존과 안전장치
 
 이전 작업 폴더에서 옮긴 원본 파일의 SHA-256 목록은 `local_private/original-resource-manifest.json`에 있습니다. Git에는 올리지 않습니다. 원본 자료가 담긴 입력과 출력은 별도로 백업하세요.
