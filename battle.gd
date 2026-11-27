@@ -263,6 +263,23 @@ func postcombat_targets(targets:Array):
 	for target in targets:
 		if int(target.characterId)==14 and target.team!="blue" and (target.hp<=0 or int(event_flags.get("battle14",0))>=5):
 			event_flags.pending_after14=true;return
+# Original beatNN/battleNN for chapters without a dedicated handler above, from the decoded flow
+# (local_private/analysis/2026-11-24/08_전투이벤트_승패조건_해독.txt §2.6, §3.2):
+# [boss characterId, effect, has a battleNN first-encounter label]. "retreat" = FF00/6 (remaining generic
+# units id 10 or > 30 leave), "cannons" = FF00/43 (Terra Cannons 26 and 27 drop to 0 HP).
+const BOSS_EVENTS:={9:[15,"retreat",true],10:[99,"retreat",true],11:[99,"retreat",true],13:[16,"retreat",true],16:[17,"retreat",true],20:[15,"retreat",true],21:[17,"retreat",true],22:[16,"retreat",true],23:[14,"retreat",true],24:[13,"retreat",true],25:[25,"cannons",false]}
+# Defeat (43c6e8 state 8): no party unit left that is alive and not in state 1/3/4/5/8
+# (down, sleep, petrify, freeze, paralysis). Poison/silence/charm/hidden units keep the battle going.
+const DISABLING_STATES:=[1,3,4,5,8]
+func party_defeated() -> bool:
+	for u in units:
+		if u.team=="blue" and not u.get("prop",false) and int(u.hp)>0 and int(u.get("state",0)) not in DISABLING_STATES:return false
+	return true
+# User-authored defeat rules (campaign-additions) take over a chapter's boss handling.
+func boss_rule() -> Array:
+	if authored_triggers.any(func(rule):return str(rule.get("when",""))=="defeat"):return []
+	return BOSS_EVENTS.get(stage_no,[])
+func boss_label(rule:Array) -> String:return "beat%02d"%int(rule[0])
 func retreat_generic_enemies():
 	for enemy in living("red"):
 		if int(enemy.characterId)==10 or int(enemy.characterId)>30:enemy.hp=0
@@ -274,6 +291,9 @@ func pending_boss_event() -> Dictionary:
 	if stage_no==7 and event_flags.get("pending_after14",false):return {"chapter":7,"section":"after14a","actor":14,"scene":true}
 	if stage_no==6 and event_flags.get("pending_beat09",false):return {"chapter":6,"section":"beat99","actor":99,"cause":"beat09"}
 	if stage_no in [3,4,6] and event_flags.get("pending_beat99",false):return {"chapter":stage_no,"section":"beat99","actor":99}
+	var rule:=boss_rule()
+	if not rule.is_empty() and event_flags.get("pending_"+boss_label(rule),false):
+		return {"chapter":stage_no,"section":boss_label(rule),"actor":int(rule[0]),"boss_rule":true}
 	return {}
 func prepare_boss_event():
 	if not pending_authored_defeat().is_empty():
@@ -288,6 +308,16 @@ func finish_boss_event():
 		event_flags[pending.key] = true
 		check_result()
 		return
+	if pending.get("boss_rule",false):
+		var rule:=boss_rule();var label:=boss_label(rule)
+		event_flags.erase("pending_"+label);event_flags[label]=true
+		if str(rule[1])=="cannons":
+			for actor in units:
+				if int(actor.characterId) in [26,27]:actor.hp=0
+			note("보스 격파 · 테라캐논 정지")
+		else:
+			retreat_generic_enemies();note("보스 격파 · 남은 일반 적 퇴각")
+		check_result();return
 	if stage_no==8:
 		event_flags.erase("pending_beat09");event_flags.beat09=true
 		retreat_generic_enemies();note("T.T. 격파 · 남은 일반 적 퇴장");check_result();return
@@ -322,6 +352,11 @@ func check_result():
 		for actor in units:
 			if int(actor.characterId)==99 and actor.hp<=0:
 				event_flags.pending_beat99=true;return
+	var rule:=boss_rule()
+	if not rule.is_empty() and not event_flags.get(boss_label(rule),false):
+		for actor in units:
+			if int(actor.characterId)==int(rule[0]) and actor.team!="blue" and actor.hp<=0:
+				event_flags["pending_"+boss_label(rule)]=true;return
 	if stage_no==2:
 		for u in units:
 			if int(u.characterId)==9 and u.hp<=0 and not event_flags.get("beat09",false):
@@ -329,8 +364,9 @@ func check_result():
 				for enemy in living("red"):
 					if int(enemy.characterId)==10 or int(enemy.characterId)>30:enemy.hp=0
 				note("T.T. 격파 · 남은 일반 적 퇴장")
-	if living("red").is_empty():result="victory"
-	elif living("blue").is_empty():result="defeat"
+	# Original order: defeat is judged before victory.
+	if party_defeated():result="defeat"
+	elif living("red").is_empty():result="victory"
 	if result!="":note("전투 승리!" if result=="victory" else "전투 패배 · 다시 도전할 수 있습니다.")
 func begin_enemy():
 	history.clear();phase="red"
@@ -533,6 +569,17 @@ func precombat_event(a:Dictionary,targets:Array) -> Dictionary:
 			if int(speaker.characterId)==14:
 				var count=int(event_flags.get("battle14",0))+1;event_flags.battle14=count
 				return {"chapter":7,"section":"battle14a","actor":14} if count==1 else {}
+		return {}
+	var rule:=boss_rule()
+	if not rule.is_empty():
+		var key:="battle%02d"%int(rule[0])
+		if not bool(rule[2]) or int(event_flags.get(key,0))>=1:return {}
+		for target in targets:
+			if target.team=="npc" or a.team=="npc" or magic_rules.same(a,target):continue
+			var speaker=a if target.team=="blue" else target
+			if int(speaker.characterId)==int(rule[0]):
+				event_flags[key]=1
+				return {"chapter":stage_no,"section":key+"a","actor":int(rule[0])}
 		return {}
 	if stage_no not in [3,4,6] or int(event_flags.get("battle99",0))>=1:return {}
 	for target in targets:

@@ -2486,6 +2486,9 @@ func process_boss_defeat_event():
 		else:
 			await show_battle_event(event)
 		battle.finish_boss_event()
+		# Most chapters' beat dialogue is not extracted yet: say what happened on screen.
+		if event.get("boss_rule", false) and not battle.log_lines.is_empty():
+			notice(str(battle.log_lines[0]))
 		event = battle.pending_boss_event()
 	busy = previous_busy
 func wait_encounter_confirmation(dialog:AcceptDialog):
