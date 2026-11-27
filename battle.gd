@@ -5,6 +5,9 @@ var last_projectile:Dictionary={}
 var projectile_heights:Dictionary={}
 var defer_experience:=false
 var pending_experience:Dictionary={}
+# Party exactly as carried into this battle (saved so restart after load starts from the real start).
+var start_party:Array=[]
+var staged_checkpoint:Dictionary={}
 var rng_trace:Array=[]
 var trace_rng:=false
 # Original evidence and deliberate limits are recorded in docs/STATUS.md.
@@ -59,6 +62,7 @@ func use_stage(number:int,carried:Array=[]) -> bool:
 		return false
 	stage_no=number
 	data=loaded
+	start_party=carried.duplicate(true)
 	cells.clear()
 	for c in data.map.cells:cells[Vector2i(c.x,c.y)]=c
 	fresh()
@@ -223,7 +227,8 @@ func roll_probability(a:Dictionary,b:Dictionary) -> bool:
 	if int(b.get("state",0)) in [1,3,4,5,8]:rate*=3
 	elif int(a.direction)==int(b.direction):rate*=2
 	elif int(a.direction)!=(int(b.direction)^3):rate+=int(rate/2.0)
-	rate=maxi(1,int(rate*a.agility/maxf(1,b.agility)))
+	# Agility buffs (spell 21 etc.) count, as they already do for damage and status rolls.
+	rate=maxi(1,int(rate*magic_rules.stat(a,"agility")/maxf(1,magic_rules.stat(b,"agility"))))
 	return random_percent()<rate
 func gain_experience(a:Dictionary,b:Dictionary,actual:int):
 	var value=int(float(b.reward)*actual/b.max)
@@ -378,9 +383,15 @@ func ai_plan(u:Dictionary) -> Dictionary:
 			best={"score":score,"destination":p,"target":target,"distance":travel}
 	return best
 func snapshot() -> Dictionary:
-	return {"version":10,"events":event_flags.duplicate(true),"stage":stage_no,"rng":rng_state,"rng_words":rng_words.duplicate(),"units":units.duplicate(true),"round":round_no,"phase":phase,"result":result,"log":log_lines.duplicate()}
+	return {"version":10,"start_party":start_party.duplicate(true),"events":event_flags.duplicate(true),"stage":stage_no,"rng":rng_state,"rng_words":rng_words.duplicate(),"units":units.duplicate(true),"round":round_no,"phase":phase,"result":result,"log":log_lines.duplicate()}
 func checkpoint():
-	if phase=="blue":history.append(snapshot())
+	if phase=="blue":history.append(staged_checkpoint if not staged_checkpoint.is_empty() else snapshot())
+	staged_checkpoint={}
+# Encounter dialogue counters move before attack()/cast() take their undo point; stage the undo
+# point first so undoing the action also undoes the counter (no farming battle14 via undo).
+func stage_checkpoint():
+	staged_checkpoint=snapshot() if phase=="blue" else {}
+func discard_staged_checkpoint():staged_checkpoint={}
 func restore(s:Dictionary):
 	clear_action_state()
 	event_flags=s.get("events",{}).duplicate(true)
@@ -390,6 +401,7 @@ func restore(s:Dictionary):
 	for u in units:
 		u.x=int(u.x);u.y=int(u.y);u.id=int(u.id);u.direction=int(u.direction);hydrate_magic(u)
 	round_no=int(s.round);phase=s.phase;result=s.result;log_lines.assign(s.log)
+	if s.has("start_party"):start_party=s.start_party.duplicate(true)
 func undo() -> bool:
 	if phase!="blue" or history.is_empty():return false
 	restore(history.pop_back());return true

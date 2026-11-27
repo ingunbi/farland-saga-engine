@@ -51,3 +51,6 @@
 **/*.app/
 **/*.import
 *.txt
+
+# The *.txt rule above must not hide the dependency list the README installs from.
+!/requirements.txt

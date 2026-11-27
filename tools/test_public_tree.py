@@ -13,4 +13,13 @@ class PublicTreeTests(unittest.TestCase):
   fake_token=('gh'+'p_'+'x'*30).encode()
   self.assertTrue(audit([('main.gd','100644',fake_token)]))
   self.assertEqual(audit([('main.gd','100644',b'extends RefCounted\n')]),[])
+  home='/Us'+'ers/someone/game';mail='person'+'@'+'mail.example.net'  # split so this file passes its own audit
+  self.assertTrue(audit([('main.gd','100644',('var p="%s"'%home).encode())]))
+  self.assertTrue(audit([('main.gd','100644',('# contact: %s'%mail).encode())]))
+  self.assertEqual(audit([('README.md','100644',b'Co-Authored-By: x <noreply@anthropic.com>')]),[])
+  self.assertTrue(audit([('main.gd','100644',(','.join(['7']*300)).encode())]))
+  self.assertTrue(audit([('export_presets.cfg','100644',b'application/app_store_team_id="ABCDE12345"\n')]))
+  self.assertEqual(audit([('export_presets.cfg','100644',b'application/app_store_team_id=""\n')]),[])
+  line='\uc6d0\uc791 \ub300\uc0ac \ud45c\ubcf8 \uc904'
+  self.assertTrue(audit([('test.gd','100644',('assert(t=="%s")'%line).encode())],{line}))
 if __name__=='__main__':unittest.main()

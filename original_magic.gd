@@ -12,7 +12,9 @@ func available(spell:Dictionary) -> bool:return int(spell.id)>0 and spell.name n
 func effective_team(u:Dictionary) -> String:
 	if int(u.get("state",0))==7:return "red" if u.team=="blue" else "blue"
 	return str(u.team)
-func same(a:Dictionary,b:Dictionary) -> bool:return effective_team(a)==effective_team(b)
+# Original 42b4a9: hostility is decided by the two units' real teams and inverted only when the
+# ACTOR (a) is charmed. Callers always pass (actor, target). A charmed target keeps its real side.
+func same(a:Dictionary,b:Dictionary) -> bool:return effective_team(a)==str(b.team)
 func permitted(a:Dictionary,b:Dictionary,spell:Dictionary) -> bool:
 	if b.team=="npc" or b.get("prop",false):return false
 	var revive=int(spell.id) in [41,64]
@@ -152,7 +154,7 @@ func cast(a:Dictionary,b:Dictionary,spell:Dictionary) -> bool:
 	if id in [55,81]:a.hp=mini(int(a.max),int(a.hp)+drain)
 	if id==64:a.hp=0;a.state=1
 	if a.team=="blue" and int(spell.target)==1:battle.add_experience(a,1)
-	battle.last_magic={"id":id,"targets":records,"center":[b.x,b.y],"fx_init":battle.effect_rules.initialize(battle,id,records.size(),original_targets.map(func(u):return battle.pos(a)))}
+	battle.last_magic={"id":id,"targets":records,"center":[b.x,b.y],"fx_init":battle.effect_rules.initialize(battle,id,records.size(),original_targets.map(func(u):return battle.pos(u)))}
 	battle.postcombat_targets(original_targets);battle.check_result();return true
 func state_name(u:Dictionary) -> String:
 	return {0:"정상",1:"전투 불능",2:"독",3:"수면",4:"석화",5:"동결",6:"침묵",7:"매혹",8:"마비"}.get(int(u.get("state",0)),"정상")

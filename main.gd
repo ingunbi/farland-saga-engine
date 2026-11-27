@@ -365,7 +365,7 @@ func clamp_camera():
 func camera_to(world:Vector2,smooth:bool=true):
 	if camera_tween and camera_tween.is_valid():camera_tween.kill()
 	var old=offset;offset=field_center()-world*zoom;clamp_camera();var destination=offset
-	if smooth and not autoplay and not verifying:
+	if smooth and not autoplay and not verifying and not original_tempo():
 		offset=old;camera_tween=create_tween();camera_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		camera_tween.tween_method(func(v):offset=v;queue_redraw(),old,destination,0.10)
 	else:queue_redraw()
@@ -727,7 +727,8 @@ func hit(mouse:Vector2) -> Vector2i:
 		var frame := visual_frame(u)
 		if frame.is_empty():continue
 		var tex: Texture2D = frame.texture
-		var local := actor_sprite_transform(u, frame).affine_inverse() * mouse
+		# Sample the clicked pixel's centre so mirrored (negative-scale) sprites map to the same texel they draw.
+		var local := actor_sprite_transform(u, frame).affine_inverse() * (mouse + Vector2(0.5, 0.5))
 		if Rect2(Vector2.ZERO, tex.get_size()).has_point(local):
 			if not sprite_hit_masks.has(tex):
 				var mask=BitMap.new();mask.create_from_image_alpha(tex.get_image(),0.1);sprite_hit_masks[tex]=mask
@@ -824,9 +825,15 @@ func blocking_overlay_visible() -> bool:
 		if overlay and overlay.visible:return true
 	return false
 func _unhandled_input(event):
-	if title_panel and title_panel.visible:return
+	if title_panel and title_panel.visible:
+		if event is InputEventKey and event.pressed and not event.echo and shortcut_key(event)==KEY_ESCAPE:close_overlay_panels()
+		return
 	if profile.touch and touch_gesture(event):return
 	if story.active:
+		# Settings/slots/help opened over a scene own the keyboard: Enter must not advance the dialogue behind them.
+		if blocking_overlay_visible():
+			if event is InputEventKey and event.pressed and not event.echo and shortcut_key(event)==KEY_ESCAPE:close_overlay_panels()
+			return
 		if profile.touch and event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and not event.pressed and story_panel.visible:advance_dialogue();return
 		if event is InputEventKey and event.pressed and not event.echo:
 			if shortcut_key(event) in [KEY_ENTER,KEY_KP_ENTER,KEY_SPACE]:advance_dialogue()
@@ -961,20 +968,25 @@ func confirm_pending():
 		if not target.is_empty() and battle.can_cast(u,target,chosen_spell):
 			await show_tt_group(u,battle.magic_targets(u,target,chosen_spell))
 			if battle.cast_magic(u,target,chosen_spell):await animate_magic(u,target,chosen_spell)
+			battle.discard_staged_checkpoint()
 		else:notice("MP · 대상의 진영 · 사거리를 확인하세요.")
 	elif not target.is_empty() and target.team=="red":
 		if battle.can_attack(u,target) and not u.acted:await show_tt_encounter(u,target)
 		prepare_projectile_heights()
 		if battle.attack(u,target):await animate_attack(target,u)
 		else:notice("사거리 또는 공격 완료 상태를 확인하세요.")
+		battle.discard_staged_checkpoint()
 	else:
 		var start=screen_point(battle.pos(u));var path=battle.move(u,p)
 		if not path.is_empty():await animate_move(u,start,path)
 	mode=next_mode(u);ground_move_tool=false
 	busy=false;refresh();notice(action_guidance(u));apply_queued_intent()
+func original_tempo() -> bool:return settings.tempo=="original"
 func presentation_speed() -> float:
-	return play_speed*(1.35 if enemy_turn_active else 1.0)
+	return play_speed*(Pacing.enemy_rate(original_tempo()) if enemy_turn_active else 1.0)
 func animate_move(u:Dictionary,start:Vector2,path:Array):
+	if original_tempo() and not autoplay and not verifying:
+		await animate_move_original(u,start,path);return
 	action_caption="%s · 이동 중"%u.name
 	busy=true;animation_positions[u.id]=(start-offset)/zoom;refresh();ensure_visible(u)
 	var current=animation_positions[u.id]
@@ -994,6 +1006,44 @@ func animate_move(u:Dictionary,start:Vector2,path:Array):
 		await tween.finished;current=destination;previous_cell=cell;previous_depth=float(cell.x+cell.y)
 	animation_states.erase(u.id);animation_positions.erase(u.id);animation_depths.erase(u.id);busy=false;action_caption="";queue_redraw()
 
+# Original map move: JUMP1, JUMP2 x2 rising 48 px, RUN1/RUN2 alternating per cell at APD speed with
+# positions stepping only when a frame changes, DOWN2 x2, DOWN1. Flyers run without the jump.
+# The camera centres on the sprite every frame, as the original does in its sequence mode.
+func animate_move_original(u:Dictionary,start:Vector2,path:Array):
+	action_caption="%s · 이동 중"%u.name
+	busy=true;var current=(start-offset)/zoom;animation_positions[u.id]=current;refresh()
+	# The start point went through raster snapping; take the nearest neighbour of path[0] as the origin
+	# instead of an exact match, so the take-off faces the right way at any zoom.
+	var previous_cell:Vector2i=path[0]+battle.DIRS[0];var best=INF
+	for d in battle.DIRS:
+		var candidate:Vector2i=path[0]+d;var gap=point(candidate).distance_squared_to(current)
+		if gap<best:best=gap;previous_cell=candidate
+	var previous_depth=float(previous_cell.x+previous_cell.y)
+	var direction=battle.face(previous_cell,path[0])
+	var has_jump=not animation_library.sequence(int(u.classId),"F.JUMP2",0).is_empty() and animation_library.definitions.get(str(int(u.classId)),{}).has("F.JUMP2")
+	var cell_index=0
+	for phase in Pacing.move_phases(path.size(),int(u.classId),has_jump):
+		var destination=current;var to_depth=previous_depth;var cell:Vector2i=previous_cell
+		if phase[4]:
+			cell=path[cell_index];cell_index+=1;destination=point(cell);to_depth=float(cell.x+cell.y);direction=battle.face(previous_cell,cell)
+		await play_move_phase(u,("F." if direction<2 else "B.")+str(phase[0]),direction,current,destination,previous_depth,to_depth,float(phase[2]),float(phase[3]),bool(phase[4]))
+		current=destination;previous_cell=cell;previous_depth=to_depth
+	animation_states.erase(u.id);animation_positions.erase(u.id);animation_depths.erase(u.id);busy=false;action_caption="";queue_redraw()
+func play_move_phase(u:Dictionary,action:String,direction:int,from:Vector2,to:Vector2,from_depth:float,to_depth:float,lift_from:float,lift_to:float,moving:bool):
+	var seq:Dictionary=animation_library.sequence(int(u.classId),action,direction)
+	if seq.is_empty():seq=animation_library.sequence(int(u.classId),"run",direction)
+	var speed=maxf(0.01,presentation_speed())
+	var shown=Pacing.shown_time(seq,moving or lift_from!=lift_to)
+	var started=Time.get_ticks_msec()/1000.0
+	animation_states[u.id]={"action":action,"time":started,"direction":direction,"speed":speed,"locomotion":true}
+	while true:
+		var t=(Time.get_ticks_msec()/1000.0-started)*speed
+		var fraction=1.0 if t>=shown else Pacing.stepped_fraction(seq,t)
+		var lift=lerpf(lift_from,lift_to,fraction)
+		animation_positions[u.id]=from.lerp(to,fraction)-Vector2(0,lift);animation_depths[u.id]=lerpf(from_depth,to_depth,fraction)
+		offset=field_center()-animation_positions[u.id]*zoom;clamp_camera();queue_redraw()
+		if t>=shown:break
+		await get_tree().process_frame
 func physical_reaction_action(target:Dictionary,attacker:Dictionary,marker:int,before:int) -> String:
 	if target.hp<=0:return "dead"
 	return ("F." if int(target.direction)<2 else "B.")+animation_library.damage_reaction(marker,int(target.direction)==int(attacker.direction),before-int(target.hp))
@@ -1018,7 +1068,7 @@ func animate_attack(target:Dictionary,attacker:Dictionary={}):
 	var marker_events=animation_library.sequence(attacker.classId,"attack",attacker.direction).get("events",[]).filter(func(e):return int(e.code) in [1,2,3,4])
 	var reaction_action=physical_reaction_action(target,attacker,int(marker_events[0].code) if not marker_events.is_empty() else 2,before)
 	var reaction=animation_library.duration(target.classId,reaction_action,target.direction)
-	var attack_rate=Pacing.attack_speed(duration,float(impacts[-1]),reaction,presentation_speed())
+	var attack_rate=Pacing.attack_speed(duration,float(impacts[-1]),reaction,presentation_speed(),original_tempo())
 	if int(attacker.reach)>1 and not battle.last_projectile.is_empty():
 		if int(battle.last_projectile.hit_actor)!=0:target=battle.by_id(int(battle.last_projectile.hit_actor))
 		else:
@@ -1035,11 +1085,9 @@ func animate_attack(target:Dictionary,attacker:Dictionary={}):
 	display_hp.erase(target.id);flash_id=target.id
 	animation_states[target.id]={"sfx":true,"action":reaction_action,"time":Time.get_ticks_msec()/1000.0,"direction":target.direction,"speed":attack_rate}
 	start_attack_sound(target)
-	var amount=before-int(target.hp);var damage_label=label_for("빗나감" if amount==0 else "−%d"%amount,28)
-	damage_label.add_theme_color_override("font_color",Color("ffd980") if target.team=="red" else Color("ff9b83"));damage_label.add_theme_constant_override("outline_size",5);damage_label.add_theme_color_override("font_outline_color",Color("132630"))
-	damage_label.add_to_group("farland_battle_floating")
-	damage_label.position=(screen_point(battle.pos(target))-Vector2(24,88*zoom)) / hud_scale;damage_label.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui_root.add_child(damage_label);ui_root.move_child(damage_label,0)
-	var effect=create_tween();effect.set_parallel(true);effect.tween_property(damage_label,"position:y",damage_label.position.y-36,0.8);effect.tween_property(damage_label,"modulate:a",0.0,0.8);effect.chain().tween_callback(damage_label.queue_free)
+	var amount=before-int(target.hp)
+	var original_result=original_tempo() and not autoplay and not verifying
+	if not original_result:spawn_damage_label(target,amount)
 	# The original marker collector schedules each reaction; multi-hit APDs keep later hits.
 	var last_impact=impact;var marker_index=1
 	for marker in impacts.slice(1):
@@ -1052,7 +1100,64 @@ func animate_attack(target:Dictionary,attacker:Dictionary={}):
 	finish_attack_sound(attacker);animation_states.erase(attacker.id)
 	var remaining=reaction-(duration-last_impact)
 	if remaining>0:await get_tree().create_timer(remaining/attack_rate).timeout
-	finish_attack_sound(target);animation_states.erase(target.id);flash_id=-1;battle_sfx.stop_all();battle.flush_experience();await process_boss_defeat_event();busy=false;action_caption="";refresh()
+	if original_result:
+		battle_sfx.stop_all() # the original releases battle buffers when the sequence ends
+		await original_result_phase(attacker,target,amount)
+	finish_attack_sound(target);animation_states.erase(target.id);target.erase("fade_level");flash_id=-1;battle_sfx.stop_all();battle.flush_experience();await process_boss_defeat_event();busy=false;action_caption="";refresh()
+
+func spawn_damage_label(target:Dictionary,amount:int,duration:float=0.8):
+	var damage_label=label_for("빗나감" if amount==0 else "−%d"%amount,28)
+	damage_label.add_theme_color_override("font_color",Color("ffd980") if target.team=="red" else Color("ff9b83"));damage_label.add_theme_constant_override("outline_size",5);damage_label.add_theme_color_override("font_outline_color",Color("132630"))
+	damage_label.add_to_group("farland_battle_floating")
+	damage_label.position=(screen_point(battle.pos(target))-Vector2(24,88*zoom)) / hud_scale;damage_label.mouse_filter=Control.MOUSE_FILTER_IGNORE;ui_root.add_child(damage_label);ui_root.move_child(damage_label,0)
+	var effect=create_tween();effect.set_parallel(true);effect.tween_property(damage_label,"position:y",damage_label.position.y-36,duration);effect.tween_property(damage_label,"modulate:a",0.0,duration);effect.chain().tween_callback(damage_label.queue_free)
+# Original result phase (43c6e8): numbers after the whole sequence (800 ms, digits staggered
+# 0/100/200 ms), a 1 s hold, an 8-step fade for generic units (characterId 10 or > 30) and,
+# when an ally acted, the ~2 s EXP gauge.
+func original_result_phase(attacker:Dictionary,target:Dictionary,amount:int):
+	var speed=maxf(0.01,presentation_speed())
+	var stagger=0.1*mini(str(absi(amount)).length()-1,2)
+	spawn_damage_label(target,amount,Pacing.DAMAGE_POP/speed)
+	await get_tree().create_timer((Pacing.DAMAGE_POP+stagger+Pacing.RESULT_HOLD)/speed).timeout
+	if target.hp<=0 and Pacing.fades_on_death(int(target.get("characterId",0))):
+		if not animation_states.has(target.id):animation_states[target.id]={"action":"dead","time":Time.get_ticks_msec()/1000.0,"direction":target.direction,"speed":speed}
+		for step in range(1,10):
+			target.fade_level=mini(step,8);queue_redraw()
+			await get_tree().create_timer(Pacing.DEATH_FADE_STEP/speed).timeout
+	if attacker.get("team","")=="blue":await show_exp_gauge(attacker,int(battle.pending_experience.get(attacker.id,0)),speed)
+# Magic shares the original result phase: hold, fade of generic casualties, caster EXP gauge.
+func original_magic_result(caster:Dictionary):
+	var speed=maxf(0.01,presentation_speed())
+	battle_sfx.stop_all()
+	await get_tree().create_timer((Pacing.DAMAGE_POP+Pacing.RESULT_HOLD)/speed).timeout
+	var fallen:=[]
+	for r in battle.last_magic.get("targets",[]):
+		var unit=battle.by_id(int(r.id))
+		if not unit.is_empty() and unit.hp<=0 and Pacing.fades_on_death(int(unit.get("characterId",0))):fallen.append(unit)
+	if not fallen.is_empty():
+		for step in range(1,10):
+			for unit in fallen:unit.fade_level=mini(step,8)
+			queue_redraw();await get_tree().create_timer(Pacing.DEATH_FADE_STEP/speed).timeout
+		for unit in fallen:unit.erase("fade_level")
+	if caster.get("team","")=="blue":await show_exp_gauge(caster,int(battle.pending_experience.get(caster.id,0)),speed)
+var exp_panel:PanelContainer
+func show_exp_gauge(unit:Dictionary,gain:int,speed:float):
+	if gain<=0:return
+	if exp_panel==null:
+		exp_panel=panel();exp_panel.add_theme_stylebox_override("panel",style("132a32f2","cfbf83",10))
+		var row=HBoxContainer.new();row.add_theme_constant_override("separation",10);exp_panel.add_child(row)
+		var name=label_for("",16);name.name="Name";row.add_child(name)
+		var bar=ProgressBar.new();bar.name="Bar";bar.custom_minimum_size=Vector2(220,14);bar.show_percentage=false;bar.max_value=100;bar.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+		bar.add_theme_stylebox_override("background",style("081c24","081c24",0));bar.add_theme_stylebox_override("fill",style("f0c75e","f0c75e",0));row.add_child(bar)
+		var amount=label_for("",16);amount.name="Gain";row.add_child(amount)
+	var row:HBoxContainer=exp_panel.get_child(0)
+	(row.get_node("Name") as Label).text="%s  EXP"%unit.name;(row.get_node("Gain") as Label).text="+%d"%gain
+	var bar:ProgressBar=row.get_node("Bar");var start=float(int(unit.get("exp",0))%100);bar.value=start
+	exp_panel.reset_size();exp_panel.position=Vector2((ui_root.size.x-exp_panel.get_combined_minimum_size().x)/2,hero_card.position.y-exp_panel.get_combined_minimum_size().y-12)
+	exp_panel.show();exp_panel.move_to_front()
+	var tween=create_tween();tween.tween_property(bar,"value",minf(100,start+gain),Pacing.EXP_GAUGE/speed)
+	await tween.finished
+	exp_panel.hide()
 
 func enemy_turn():
 	queued_intent={}
@@ -1084,7 +1189,7 @@ func restart():
 	if not map_available(battle_map(battle.stage_no)) or not battle.use_stage(battle.stage_no, carried_party if battle.stage_no > 1 else []):
 		notice("현재 전투의 데이터를 열 수 없습니다.")
 		return
-	set_scene_map(battle_map(battle.stage_no));selected=1;pending=Vector2i(-99,-99);mode="select";set_default_zoom(1.45);result_panel.hide();menu_panel.hide();journal_panel.hide();focus_party();refresh()
+	set_scene_map(battle_map(battle.stage_no));selected=1;pending=Vector2i(-99,-99);mode="select";set_default_zoom(1.45 if battle.stage_no == 1 else 1.35);result_panel.hide();menu_panel.hide();journal_panel.hide();focus_party();refresh()
 func verify_play():
 	verifying=true;battle.save_path="user://mac-play-verification.json"
 	var directory=proof_directory()
@@ -1256,6 +1361,18 @@ func load_from_slot(slot:int):
 	remember()
 	notice("슬롯 %d의 전투를 불러왔습니다." % slot)
 
+func remember_story_resume(chapter:int,part:String) -> void:
+	# Detached test fixtures are never in the tree: they must not write the player's user:// data.
+	if verifying or is_verify_run() or not is_inside_tree():return
+	if not campaign_checkpoint.store_story(chapter,part,carried_party):push_warning("이야기 진행 지점을 저장할 수 없습니다.")
+func load_story_resume() -> void:
+	if busy:return
+	var resume:Dictionary=campaign_checkpoint.load_story()
+	if resume.is_empty() or not can_enter_chapter(int(resume.chapter)):
+		notice("이야기 진행 지점을 불러올 수 없습니다.");return
+	title_panel.hide();slots_panel.hide();clear_story_scene();reset_story_av()
+	carried_party=(resume.party as Array).duplicate(true)
+	start_story(int(resume.chapter),str(resume.part))
 func load_campaign_checkpoint() -> void:
 	if busy:
 		return
@@ -1284,7 +1401,11 @@ func load_battle_path(path: String) -> bool:
 	resume_battle_bgm(battle.stage_no)
 	slots_panel.hide()
 	title_panel.hide()
-	carried_party = battle.units.filter(func(u): return u.team == "blue").duplicate(true)
+	# Saves record the party carried into the battle; older saves fall back to the saved units.
+	if not battle.start_party.is_empty() or battle.stage_no <= 1:
+		carried_party = battle.start_party.duplicate(true)
+	else:
+		carried_party = battle.units.filter(func(u): return u.team == "blue").duplicate(true)
 	set_scene_map(battle_map(battle.stage_no))
 	reset_battle_selection(selected)
 	menu_panel.hide()
@@ -1365,7 +1486,7 @@ func latest_slot() -> int:
 func show_title():
 	if busy:return
 	reset_story_av()
-	story_token+=1;story.active=false;story_running=false;story_panel.hide();story_caption.hide();scene_units.clear();animation_states.clear()
+	story_token+=1;story.active=false;story.skipping=false;story_running=false;story_panel.hide();story_caption.hide();scene_units.clear();animation_states.clear()
 	loop_sound=false;story_audio.stop();story_sfx.stop();battle_sfx.stop_all()
 	for overlay in [menu_panel,slots_panel,settings_panel,help_panel,journal_panel,result_panel,target_panel]:overlay.hide()
 	gameover_rect.hide();set_battle_ui(false)
@@ -1374,7 +1495,11 @@ func show_title():
 	var items=[]
 	var manual: Dictionary = battle.slot_summary(slot_file(continue_slot)) if continue_slot > 0 else {}
 	var checkpoint := campaign_checkpoint_summary()
-	if not checkpoint.is_empty() and int(checkpoint.saved_at) > int(manual.get("saved_at", -1)):
+	var resume: Dictionary = campaign_checkpoint.load_story()
+	var resume_time := int(resume.get("saved_at", -1))
+	if not resume.is_empty() and resume_time > int(manual.get("saved_at", -1)) and resume_time > int(checkpoint.get("saved_at", -1)):
+		items.append(["이어하기 · " + chapter_title(int(resume.chapter)) + (" 승리 후" if resume.part == "complete" else " 도입"), load_story_resume, true])
+	elif not checkpoint.is_empty() and int(checkpoint.saved_at) > int(manual.get("saved_at", -1)):
 		items.append(["이어하기 · " + chapter_title(int(checkpoint.stage)), load_campaign_checkpoint, true])
 	elif not manual.is_empty():
 		var caption := "이어하기 · %s %d턴" % [chapter_title(int(manual.stage)), int(manual.round)]
@@ -1434,6 +1559,13 @@ func build_settings_panel():
 	for factor in settings.SPEEDS:speeds.add_item("×%d"%int(factor))
 	speeds.item_selected.connect(func(index):play_speed=float(settings.SPEEDS[index]);remember();refresh())
 	speed_row.add_child(speeds);settings_widgets.speed=speeds
+	var tempo_row=HBoxContainer.new();tempo_row.add_theme_constant_override("separation",12);v.add_child(tempo_row)
+	var tempo_label=label_for("연출 템포",17);tempo_label.custom_minimum_size.x=130;tempo_row.add_child(tempo_label)
+	var tempos=OptionButton.new();tempos.focus_mode=Control.FOCUS_NONE;tempos.custom_minimum_size=Vector2(160,40)
+	tempos.add_item("원작");tempos.add_item("빠르게")
+	tempos.tooltip_text="원작: 점프 이동·결과 표시·EXP 게이지를 원작 시간대로. 빠르게: 이동과 연출을 줄여 진행."
+	tempos.item_selected.connect(func(index):settings.tempo=Settings.TEMPOS[index];remember())
+	tempo_row.add_child(tempos);settings_widgets.tempo=tempos
 	if profile.os_name == "macOS" and not profile.is_mobile():
 		var pixel := CheckButton.new()
 		pixel.text = "전장 정수 배율"
@@ -1477,6 +1609,7 @@ func sync_settings_widgets():
 	settings_widgets.sfx.set_value_no_signal(roundf(settings.sfx_volume*100));settings_widgets.sfx_label.text="%d%%"%int(roundf(settings.sfx_volume*100))
 	settings_widgets.music.set_value_no_signal(roundf(settings.music_volume*100));settings_widgets.music_label.text="%d%%"%int(roundf(settings.music_volume*100))
 	settings_widgets.speed.select(maxi(0,settings.SPEEDS.find(play_speed)))
+	settings_widgets.tempo.select(maxi(0,Settings.TEMPOS.find(settings.tempo)))
 	settings_widgets.grid.set_pressed_no_signal(grid);settings_widgets.threat.set_pressed_no_signal(threat_view)
 	if settings_widgets.has("pixel_zoom"):
 		settings_widgets.pixel_zoom.set_pressed_no_signal(settings.pixel_zoom)
@@ -1536,6 +1669,8 @@ func build_native_menu():
 		NativeMenu.add_submenu_item(main_menu,group[0],menu)
 func menu_action(action:Callable,during_story:bool):
 	if autoplay or turn_dialog.visible or restart_dialog.visible:return
+	# The title screen covers a dormant battle: only screen-level items and New Game may run.
+	if title_panel and title_panel.visible and not during_story and action!=Callable(self,"start_new_game"):notice("타이틀 화면에서는 사용할 수 없습니다.");return
 	if story.active and not during_story:notice("이야기 장면에서는 사용할 수 없습니다.");return
 	action.call()
 func toggle_journal():journal_panel.visible=not journal_panel.visible;menu_panel.hide()
@@ -1544,7 +1679,7 @@ func toggle_fullscreen():
 	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
 	menu_panel.hide()
 func request_restart():
-	if not busy:menu_panel.hide();restart_dialog.popup_centered(Vector2i(420,180))
+	if not busy:menu_panel.hide();restart_dialog.title=chapter_title(battle.stage_no)+"를 다시 시작할까요?";restart_dialog.popup_centered(Vector2i(420,180))
 func request_end_turn():
 	if busy or battle.phase!="blue" or battle.result!="" or turn_dialog.visible:return
 	var available=battle.living("blue").filter(func(u):return not u.waited and (not u.moved or not u.acted))
@@ -1735,7 +1870,7 @@ func start_new_game():
 		notice("첫 전투의 데이터를 열 수 없습니다.")
 		return
 	reset_new_game_presentation()
-	carried_party=[];selected=1;mode="select";start_story(1,"begin")
+	carried_party=[];selected=1;mode="select";remember_story_resume(1,"begin");start_story(1,"begin")
 func story_heading(chapter:int,part:String) -> String:
 	if part=="battle":return chapter_title(chapter)+" · 발가와 오필리아 · 대사 클릭/Enter 다음"
 	if chapter==1 and part=="begin":return "서장 · 대사 클릭/Enter 다음 · Esc 건너뛰기"
@@ -1760,6 +1895,7 @@ func continue_story():
 	# Keep growth/experience of fallen allies too; story cast is staged separately.
 	carried_party=battle.units.filter(func(u):return u.team=="blue").duplicate(true)
 	if has_chapter_outro(battle.stage_no):
+		remember_story_resume(battle.stage_no,"complete")
 		start_story(battle.stage_no, "complete")
 	else:
 		queue_chapter_handoff(battle.stage_no)
@@ -2031,6 +2167,8 @@ func clear_story_scene() -> void:
 	story_audio.stop()
 	story_sfx.stop()
 	story.active = false
+	# A skipped story must not keep muting battle SFX and encounter sounds afterwards.
+	story.skipping = false
 	scene_units.clear()
 	story_panel.hide()
 	story_caption.hide()
@@ -2057,7 +2195,7 @@ func finish_story_battle():
 	set_scene_map(battle_map(chapter))
 	reset_battle_selection(1)
 	set_default_zoom(1.45 if chapter == 1 else 1.35)
-	if not verifying and not is_verify_run():
+	if not verifying and not is_verify_run() and is_inside_tree():
 		if not campaign_checkpoint.store(battle.snapshot()):
 			push_warning("장 시작 지점을 저장할 수 없습니다.")
 	refresh()
@@ -2096,6 +2234,7 @@ func begin_next_chapter(chapter:int,expected_token:int):
 	if not can_enter_chapter(chapter):
 		show_chapter_unavailable(chapter)
 		return
+	remember_story_resume(chapter,"begin")
 	start_story(chapter,"begin")
 
 func show_chapter_unavailable(chapter: int) -> void:
@@ -2277,6 +2416,7 @@ func select_magic_spell(id: int) -> void:
 func tt_dialogue_pages() -> Array:
 	return story.definitions.get("2",{}).get("sections",{}).get("battle09a",[]).filter(func(n):return n.type=="dialogue")
 func show_tt_group(a:Dictionary,targets:Array):
+	battle.stage_checkpoint()
 	var event=battle.precombat_event(a,targets)
 	if not event.is_empty():await show_battle_event(event)
 	for authored in battle.authored_engagements(a, targets):
@@ -2466,7 +2606,7 @@ func animate_magic(a:Dictionary,b:Dictionary,spell:Dictionary):
 	var cast_plan=magic_cast_plan(a,spell)
 	var cast_action=str(cast_plan.cast)
 	var cast_duration=animation_library.duration(a.classId,cast_action,a.direction)
-	var cast_rate=Pacing.cast_speed(cast_duration,presentation_speed())
+	var cast_rate=Pacing.cast_speed(cast_duration,presentation_speed(),original_tempo())
 	var windup: float = cast_duration / cast_rate
 	var accent := Color("#7debc9") if int(spell.target) == 1 else Color("#ffc28f")
 	magic_feedback = {
@@ -2496,7 +2636,7 @@ func animate_magic(a:Dictionary,b:Dictionary,spell:Dictionary):
 	var duration=animation_library.duration(effect_class,effect_action,0) if str(spell.effect)!="0" else 0.2
 	if int(spell.id)==58:duration=5.01
 	if int(spell.id)==12:duration=4.512
-	var effect_rate=Pacing.magic_speed(maxf(duration,release_duration),presentation_speed())
+	var effect_rate=Pacing.magic_speed(maxf(duration,release_duration),presentation_speed(),original_tempo())
 	if animation_states.has(a.id):animation_states[a.id].speed=effect_rate
 	var effects:Array=[]
 	var hit_cells: Array[Vector2i] = []
@@ -2513,7 +2653,7 @@ func animate_magic(a:Dictionary,b:Dictionary,spell:Dictionary):
 			animation_states[ident]={"action":effect_action,"time":Time.get_ticks_msec()/1000.0,"direction":0,"speed":effect_rate}
 		animation_states[target.id]={"action":"dead" if target.hp<=0 else ("hurt" if int(r.after)<int(r.before) else "idle"),"time":Time.get_ticks_msec()/1000.0,"direction":target.direction,"speed":effect_rate}
 		var floating=label_for(str(r.text),22);floating.add_to_group("farland_battle_floating");floating.position=(screen_point(battle.pos(target))-Vector2(35,90*zoom)) / hud_scale;floating.mouse_filter=Control.MOUSE_FILTER_IGNORE;floating.add_theme_constant_override("outline_size",5);floating.add_theme_color_override("font_outline_color",Color("132630"));ui_root.add_child(floating)
-		var fade=create_tween();fade.tween_property(floating,"position:y",floating.position.y-30,0.65/maxf(1.0,play_speed));fade.tween_callback(floating.queue_free)
+		var fade=create_tween();fade.tween_property(floating,"position:y",floating.position.y-30,(Pacing.DAMAGE_POP/maxf(0.01,presentation_speed()) if original_tempo() else 0.65/maxf(1.0,play_speed)));fade.tween_callback(floating.queue_free)
 	var effect_duration: float = maxf(maxf(0.2, duration), release_duration) / effect_rate
 	magic_feedback = {
 		"cells": hit_cells,
@@ -2534,6 +2674,7 @@ func animate_magic(a:Dictionary,b:Dictionary,spell:Dictionary):
 	if effect_cloud.has("runtime"):
 		while not effect_cloud.runtime.done:await get_tree().process_frame
 	magic_feedback.clear()
+	if original_tempo() and not autoplay and not verifying:await original_magic_result(a)
 	animation_states.erase(a.id);effect_cloud.clear();battle.flush_experience()
 	for effect in effects:battle.units.erase(effect);animation_states.erase(effect.id)
 	for r in battle.last_magic.get("targets",[]):animation_states.erase(int(r.id))
@@ -2638,7 +2779,8 @@ func perform_ai_action(u:Dictionary):
 	var plan=battle.choose_ai_plan(u)
 	var use_magic=plan.has("spell")
 	if plan.is_empty():return
-	if plan.destination!=battle.pos(u) or plan.target!=-1:ensure_visible(u)
+	if original_tempo() and not autoplay and not verifying:camera_to(point(battle.pos(u)),false)
+	elif plan.destination!=battle.pos(u) or plan.target!=-1:ensure_visible(u)
 	var start=screen_point(battle.pos(u))
 	var path=battle.move(u,plan.destination)
 	if not path.is_empty():await animate_move(u,start,path)
